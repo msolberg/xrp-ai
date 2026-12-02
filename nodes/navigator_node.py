@@ -17,9 +17,10 @@ class Navigator():
         self.target_linear_velocity_tol = 0
 
     def set_target_heading(self, heading):
+        normalized = float(heading) % 360.0
         with self._lock:
             logger.debug(f"Setting target heading {heading}")
-            self.target_heading = heading
+            self.target_heading = normalized
 
     def set_target_angular_velocity(self, velocity):
         with self._lock:

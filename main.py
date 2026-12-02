@@ -155,6 +155,8 @@ def motor_control_loop(bot, worldstate, nav):
         elif ws.behavior == "DRIVING":
             linear_cm_s = nav.target_linear_velocity
             angular_deg_s = nav.target_angular_velocity
+        elif ws.behavior == "TURNING":
+            linear_cm_s, angular_deg_s = turn(ws, nav)
         else:
             linear_cm_s, angular_deg_s = 0.0, 0.0
 
@@ -165,6 +167,37 @@ def motor_control_loop(bot, worldstate, nav):
         twist(bot, linear_cm_s, angular_deg_s)
         STOP_EVENT.wait(0.02)
     return
+
+def turn(worldstate, nav):
+    """Turn to the target heading and then go IDLE."""
+    ws = worldstate
+    nav = nav
+    behavior, perception, odometry, diagnostics, orientation = ws.get_snapshot()
+    # TODO - should have a timeout in case we never make the turn
+    if behavior != "TURNING":
+        return 0.0, 0.0
+
+    # See if we're at the target heading
+    error_x = abs(orientation.heading - nav.target_heading)
+    if error_x < nav.target_heading_tol:
+        # We're here! Go IDLE
+        ws.update_behavior('IDLE')
+        return 0.0, 0.0
+
+    angular_velocity = 0.0
+    # Angular velocity should have already been set by the executive.
+    # If it wasn't, just use the default
+    if nav.target_angular_velocity == 0.0:
+        # Not sure how we got here
+        angular_velocity = TURN_SPEED_DEG_S
+    else:
+        angular_velocity = nav.target_angular_velocity
+
+    if error_x < 45:
+        # Slow down as we get near.
+        angular_velocity *= error_x / 45
+
+    return 0.0, angular_velocity
 
 def track_person(worldstate):
     """Return target (linear_cm_s, angular_deg_s) to pivot toward a person."""

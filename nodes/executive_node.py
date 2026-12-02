@@ -103,6 +103,20 @@ class Executive(threading.Thread):
                 self.nav.set_target_linear_velocity(-30.0)
                 self.worldstate.update_behavior("DRIVING")
                 self.play_wav('sounds/coin.wav')
+            elif 'turn left' in event.payload['text']:
+                _, _, _, _, orientation = self.worldstate.get_snapshot()
+                self.nav.set_target_heading(orientation.heading + 90)
+                self.nav.set_target_angular_velocity(120.0)
+                self.nav.set_target_linear_velocity(0.0)
+                self.worldstate.update_behavior("TURNING")
+                self.play_wav('sounds/coin.wav')
+            elif 'turn right' in event.payload['text']:
+                _, _, _, _, orientation = self.worldstate.get_snapshot()
+                self.nav.set_target_heading(orientation.heading - 90)
+                self.nav.set_target_angular_velocity(-120.0)
+                self.nav.set_target_linear_velocity(0.0)
+                self.worldstate.update_behavior("TURNING")
+                self.play_wav('sounds/coin.wav')
             elif 'stop driving' in event.payload['text']:
                 self.worldstate.update_behavior("IDLE")
                 self.play_wav('sounds/coin.wav')
