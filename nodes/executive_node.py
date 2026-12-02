@@ -19,7 +19,7 @@ from tools import TOOLS, ToolContext, execute_tool
 logger = logging.getLogger(__name__)
 
 class Executive(threading.Thread):
-    def __init__(self, event_queue: queue.Queue, worldstate, playback_device=4, llm_url="http://host.containers.internal:8080/v1/chat/completions"):
+    def __init__(self, event_queue: queue.Queue, worldstate, nav, playback_device=4, llm_url="http://host.containers.internal:8080/v1/chat/completions"):
         super().__init__(daemon=True)
         logger.info("Initializing Executive.")
         self.event_queue = event_queue
@@ -31,6 +31,7 @@ class Executive(threading.Thread):
         self.reply_temperature = 0.7
         self.context = []
         self.worldstate = worldstate
+        self.nav = nav
         self.rec_dir = "DCIM"
         self.speaking = False
         self.running = True
@@ -65,6 +66,7 @@ class Executive(threading.Thread):
         if event.event_type == "PROGRAM_START":
             self.play_wav('sounds/coin.wav')
         if event.event_type == "WAKE_WORD":
+            self.nav.set_target_linear_velocity(0.0)
             self.worldstate.update_behavior("TRACKING")
             self.play_wav('sounds/coin.wav')
         if event.event_type == "VOICE_COMMAND":
@@ -75,6 +77,49 @@ class Executive(threading.Thread):
                 self.speak("Twenty one!")
             elif 'capital of france' in event.payload['text']:
                 self.speak("Oh wee wee wee, it is pair eee!")
+            elif 'follow me' in event.payload['text']:
+                self.worldstate.update_behavior("FOLLOWING")
+                self.play_wav('sounds/coin.wav')
+            elif 'stop following' in event.payload['text']:
+                self.worldstate.update_behavior("IDLE")
+                self.play_wav('sounds/coin.wav')
+            elif 'track me' in event.payload['text']:
+                self.worldstate.update_behavior("TRACKING")
+                self.play_wav('sounds/coin.wav')
+            elif 'stop tracking' in event.payload['text']:
+                self.worldstate.update_behavior("IDLE")
+                self.play_wav('sounds/coin.wav')
+            elif 'drive forward' in event.payload['text'] or 'dr forward' in event.payload['text']:
+                _, _, _, _, orientation = self.worldstate.get_snapshot()
+                self.nav.set_target_heading(orientation.heading)
+                self.nav.set_target_angular_velocity(0.0)
+                self.nav.set_target_linear_velocity(30.0)
+                self.worldstate.update_behavior("DRIVING")
+                self.play_wav('sounds/coin.wav')
+            elif 'drive backward' in event.payload['text'] or 'dr backward' in event.payload['text']:
+                _, _, _, _, orientation = self.worldstate.get_snapshot()
+                self.nav.set_target_heading(orientation.heading)
+                self.nav.set_target_angular_velocity(0.0)
+                self.nav.set_target_linear_velocity(-30.0)
+                self.worldstate.update_behavior("DRIVING")
+                self.play_wav('sounds/coin.wav')
+            elif 'turn left' in event.payload['text']:
+                _, _, _, _, orientation = self.worldstate.get_snapshot()
+                self.nav.set_target_heading(orientation.heading + 90)
+                self.nav.set_target_angular_velocity(90.0)
+                self.nav.set_target_linear_velocity(0.0)
+                self.worldstate.update_behavior("TURNING")
+                self.play_wav('sounds/coin.wav')
+            elif 'turn right' in event.payload['text']:
+                _, _, _, _, orientation = self.worldstate.get_snapshot()
+                self.nav.set_target_heading(orientation.heading - 90)
+                self.nav.set_target_angular_velocity(-90.0)
+                self.nav.set_target_linear_velocity(0.0)
+                self.worldstate.update_behavior("TURNING")
+                self.play_wav('sounds/coin.wav')
+            elif 'stop driving' in event.payload['text']:
+                self.worldstate.update_behavior("IDLE")
+                self.play_wav('sounds/coin.wav')
             elif 'clear context' in event.payload['text']:
                 self.clear_context()
                 self.speak("Cleared context")

@@ -78,8 +78,8 @@ class CameraWatcher(threading.Thread):
 
         line1 = f"{behavior}"
         if perception.target_label:
-            line1 = line1 + f" T:{perception.target_error_x:.2f} O:{perception.obstacle_distance_cm:.2f}"
-        line2 = f"V:{odometry.linear_velocity:.2f} H:{orientation.heading:.2f}"
+            line1 = line1 + f" T:{perception.target_error_x:.2f}"
+        line2 = f"V:{odometry.linear_velocity:.2f} H:{orientation.heading:.2f} O:{perception.obstacle_distance_cm:.2f}"
         
         # Text box properties
         box_width = 320
@@ -247,7 +247,7 @@ class CameraWatcher(threading.Thread):
                 
                 # Run inference
                 inference_start = time.perf_counter()
-                results = self.model(frame, conf=0.5, half=self.use_half, verbose=False)
+                results = self.model(frame, conf=0.5, verbose=False)
                 inference_ms = (time.perf_counter() - inference_start) * 1000.0
                 labeled_frame = results[0].plot()
                 

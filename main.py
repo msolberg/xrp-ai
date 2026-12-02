@@ -6,11 +6,12 @@ This program reads the world state, waits for events, and then performs motor co
 """
 
 import argparse
+import logging
+import math
 import signal
 import sys
 import threading
 import time
-import logging
 
 from xrp_usb_controller import XRPController
 from serial.serialutil import SerialException
@@ -21,12 +22,15 @@ from state.eventloop import EventLoop, RotobotEvent
 from nodes.audio_listener_node import AudioListener
 from nodes.computer_vision_node import CameraWatcher
 from nodes.executive_node import Executive
+from nodes.navigator_node import Navigator
 
 RUNNING = True
 SERIAL_PORT = "/dev/ttyACM0"
 STOP_EVENT = threading.Event()
 
-DRIVE_EFFORT = .8
+WHEEL_TRACK_CM = 15.5     # Distance between left and right wheel centers (cm)
+DRIVE_SPEED_CM_S = 30.0   # Base forward cruising speed (cm/s)
+TURN_SPEED_DEG_S = 120.0   # Base rotational speed (deg/s)
 FUDGE = .2
 STOP_DISTANCE = 40
 
@@ -109,9 +113,26 @@ def parse_args():
     )
     return parser.parse_args()
 
-def motor_control_loop(bot, worldstate):
+def twist(bot, linear_cm_s: float, angular_deg_s: float):
+    """Drive the robot at a target linear (cm/s) and angular (deg/s) velocity.
+
+    Uses standard ROS sign convention: positive linear_cm_s drives forward,
+    and positive angular_deg_s rotates counter-clockwise (left).
+    """
+    if linear_cm_s == 0.0 and angular_deg_s == 0.0:
+        bot.drive_stop()
+        return
+
+    angular_rad_s = math.radians(angular_deg_s)
+    turn_cm_s = (angular_rad_s * WHEEL_TRACK_CM) / 2.0
+    left_speed = round(linear_cm_s - turn_cm_s, 3)
+    right_speed = round(linear_cm_s + turn_cm_s, 3)
+    bot.drive_speed(left_speed, right_speed)
+
+def motor_control_loop(bot, worldstate, nav):
     """ Motor Control Loop. """
     ws = worldstate
+    nav = nav
     while RUNNING and not STOP_EVENT.is_set():
         # Start by updating the world state.
         dist = bot.read_rangefinder()
@@ -125,42 +146,104 @@ def motor_control_loop(bot, worldstate):
         right_dist = bot.get_right_encoder_position()
         logger.debug(f"Right Distance: {right_dist}")
         ws.update_odometry(left_dist, right_dist, imu['heading'])
-        
-        # Drive, based on current behavior
-        if ws.behavior == "IDLE":
-            # Stop the motors
-            bot.drive_stop()
-        elif ws.behavior == "TRACKING":
-            # Track the person in view
-            if (worldstate.perception.target_label == "person"):
-                track_person(bot, worldstate)
+
+        # Compute target velocity (linear cm/s, angular deg/s) from current behavior
+        if ws.behavior == "TRACKING":
+            linear_cm_s, angular_deg_s = track_person(ws)
+        elif ws.behavior == "FOLLOWING":
+            linear_cm_s, angular_deg_s = follow_person(ws)
+        elif ws.behavior == "DRIVING":
+            linear_cm_s = nav.target_linear_velocity
+            angular_deg_s = nav.target_angular_velocity
+        elif ws.behavior == "TURNING":
+            linear_cm_s, angular_deg_s = turn(ws, nav)
+        else:
+            linear_cm_s, angular_deg_s = 0.0, 0.0
+
+        # Prevent forward motion into an obstacle regardless of behavior
+        if linear_cm_s > 0.0 and dist is not None and 0 < dist <= STOP_DISTANCE:
+            linear_cm_s = 0.0
+
+        twist(bot, linear_cm_s, angular_deg_s)
         STOP_EVENT.wait(0.02)
     return
 
-def track_person(bot, worldstate):
-    behavior, perception, odometry, diagnostics, orientation = worldstate.get_snapshot()
-    logger.info(f"tracking person at {perception.target_error_x}")
-    if behavior == "TRACKING":
-        left_effort = 0
-        right_effort = 0
-        forward_effort = 0
-        
-        dist = perception.obstacle_distance_cm
-        if dist is not None and 0 < dist <= STOP_DISTANCE:
-            # Do not run into an obstacle!
-            forward_effort = 0
+def turn(worldstate, nav):
+    """Turn to the target heading and then go IDLE."""
+    ws = worldstate
+    nav = nav
+    behavior, perception, odometry, diagnostics, orientation = ws.get_snapshot()
+    # TODO - should have a timeout in case we never make the turn
+    if behavior != "TURNING":
+        return 0.0, 0.0
 
-        offset_x = perception.target_error_x
-        if abs(offset_x > .4):
-            # No need to strain if we're close to the center
-            offset_x = 0
-        # This sets up a pivot
-        # TODO - not proportial
-        left_effort = DRIVE_EFFORT * offset_x
-        right_effort = DRIVE_EFFORT * (offset_x * -1)
-        
-        # Adjust motor effort
-        bot.drive_effort(left_effort, right_effort)
+    # See if we're at the target heading
+    error_x = abs(orientation.heading - nav.target_heading)
+    if error_x < nav.target_heading_tol:
+        # We're here! Go IDLE
+        ws.update_behavior('IDLE')
+        return 0.0, 0.0
+
+    angular_velocity = 0.0
+    # Angular velocity should have already been set by the executive.
+    # If it wasn't, just use the default
+    if nav.target_angular_velocity == 0.0:
+        # Not sure how we got here
+        angular_velocity = TURN_SPEED_DEG_S
+    else:
+        angular_velocity = nav.target_angular_velocity
+
+    if error_x < 45:
+        # Slow down as we get near.
+        angular_velocity *= error_x / 45
+
+    return 0.0, angular_velocity
+
+def track_person(worldstate):
+    """Return target (linear_cm_s, angular_deg_s) to pivot toward a person."""
+    behavior, perception, odometry, diagnostics, orientation = worldstate.get_snapshot()
+    if behavior != "TRACKING" or perception.target_label != "person":
+        return 0.0, 0.0
+
+    offset_x = perception.target_error_x
+    logger.info(f"tracking person at {offset_x}")
+    if abs(offset_x) < FUDGE:
+        # No need to strain if we're close to the center
+        return 0.0, 0.0
+
+    # Positive offset_x means target is on the right -> turn clockwise (negative angular velocity)
+    angular_deg_s = -TURN_SPEED_DEG_S * offset_x
+    return 0.0, angular_deg_s
+
+def follow_person(worldstate):
+    """Return target (linear_cm_s, angular_deg_s) to follow a person or search if lost."""
+    behavior, perception, odometry, diagnostics, orientation = worldstate.get_snapshot()
+    if behavior != "FOLLOWING":
+        return 0.0, 0.0
+
+    dist = perception.obstacle_distance_cm
+    offset_x = perception.target_error_x
+    last_error_x = perception.target_last_error_x
+    logger.info(f"following person at {offset_x}")
+
+    if dist is not None and 0 < dist <= STOP_DISTANCE:
+        return 0.0, 0.0
+
+    if perception.target_label == "person":
+        logger.debug(f"Following person. error_x is {offset_x}")
+        if abs(offset_x) <= FUDGE:
+            # Target is in the middle - drive straight ahead
+            return DRIVE_SPEED_CM_S, 0.0
+        # Steer proportionally toward the person while driving forward
+        angular_deg_s = -TURN_SPEED_DEG_S * offset_x
+        return DRIVE_SPEED_CM_S, angular_deg_s
+
+    # No person in frame: pivot slowly in the direction last seen
+    logger.debug(f"Lost person. Last error_x was {last_error_x}")
+    search_turn_deg_s = TURN_SPEED_DEG_S * 0.5
+    if last_error_x <= 0:
+        return 0.0, search_turn_deg_s
+    return 0.0, -search_turn_deg_s
 
 def main():
     """ Main loop """
@@ -175,7 +258,12 @@ def main():
 
     # Initialize the World State
     worldstate = WorldState()
-
+    nav = Navigator()
+    
+    # Make sure we're not driving anywhere
+    nav.set_target_angular_velocity(0)
+    nav.set_target_linear_velocity(0)
+    
     # Start the Event Loop
     eventloop = EventLoop()
     start_event = RotobotEvent("PROGRAM_START")
@@ -190,7 +278,7 @@ def main():
     # TODO: Initialize the Telemetry Thread
 
     # Start the brains of the operation.
-    executive = Executive(eventloop, worldstate, args.speaker)
+    executive = Executive(eventloop, worldstate, nav, args.speaker)
 
     try:
         audiolistener.start()
@@ -202,7 +290,7 @@ def main():
         
         with XRPController(port=args.port) as bot:
             try:
-                motor_control_loop(bot, worldstate)
+                motor_control_loop(bot, worldstate, nav)
             except KeyboardInterrupt:
                 logger.info("Interrupted by user.")
             finally:
