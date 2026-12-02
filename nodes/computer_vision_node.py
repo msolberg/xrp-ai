@@ -4,6 +4,7 @@ import threading
 import logging
 import json
 import os
+import torch
 from ultralytics import YOLO
 from ultralytics.utils import LOGGER
 import cv2
@@ -34,16 +35,23 @@ class CameraWatcher(threading.Thread):
         self.width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         self.height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         self.fps = TARGET_FPS
-        logger.info(f"Recording from camera {self.device} ({self.width}x{self.height} @ {self.fps:.1f} FPS)...")
+        actual_fps = self.cap.get(cv2.CAP_PROP_FPS)
+        logger.info(
+            f"Recording from camera {self.device} ({self.width}x{self.height}, camera {actual_fps:.1f} FPS, output {self.fps:.1f} FPS)..."
+        )
         
         self.rec_dir = "DCIM"
         self.annotate_video = True
         self.output = None
         
         self.model = YOLO("yolo26n.pt")
+        self.use_half = bool(torch.cuda.is_available())
+        logger.info(f"YOLO inference using CUDA FP16: {self.use_half}")
         self.worldstate = worldstate
         
         self._stop_event = threading.Event()
+        self._last_write_time = None
+        self._frame_debt = 0.0
         self.running = True
 
     def _get_output_filename(self):
