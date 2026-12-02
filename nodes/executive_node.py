@@ -3,7 +3,10 @@ import queue
 import threading
 import logging
 import json
-import urllib
+import os
+import urllib.error
+import urllib.request
+from typing import Optional
 import sounddevice as sd
 import wave
 import numpy as np
@@ -18,14 +21,52 @@ from tools import TOOLS, ToolContext, execute_tool
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_LOCAL_LLM_URL = "http://host.containers.internal:8080/v1/chat/completions"
+DEFAULT_OPENAI_LLM_URL = "https://api.openai.com/v1/chat/completions"
+DEFAULT_GEMINI_LLM_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+DEFAULT_LOCAL_LLM_MODEL = "local"
+DEFAULT_OPENAI_LLM_MODEL = "gpt-4o-mini"
+DEFAULT_GEMINI_LLM_MODEL = "gemini-flash-latest"
+
+_BACKEND_DEFAULTS = {
+    "local": {
+        "url": DEFAULT_LOCAL_LLM_URL,
+        "model": DEFAULT_LOCAL_LLM_MODEL,
+        "env_vars": ("LLM_API_KEY",),
+        "key_required": False,
+    },
+    "openai": {
+        "url": DEFAULT_OPENAI_LLM_URL,
+        "model": DEFAULT_OPENAI_LLM_MODEL,
+        "env_vars": ("LLM_API_KEY", "OPENAI_API_KEY"),
+        "key_required": True,
+    },
+    "gemini": {
+        "url": DEFAULT_GEMINI_LLM_URL,
+        "model": DEFAULT_GEMINI_LLM_MODEL,
+        "env_vars": ("LLM_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
+        "key_required": True,
+    },
+}
+
+
 class Executive(threading.Thread):
-    def __init__(self, event_queue: queue.Queue, worldstate, nav, playback_device=4, llm_url="http://host.containers.internal:8080/v1/chat/completions"):
+    def __init__(
+        self,
+        event_queue: queue.Queue,
+        worldstate,
+        nav,
+        playback_device=4,
+        llm_url: Optional[str] = None,
+        llm_backend: str = "local",
+        llm_model: Optional[str] = None,
+        gemini_api_key: Optional[str] = None,
+        llm_api_key: Optional[str] = None,
+    ):
         super().__init__(daemon=True)
-        logger.info("Initializing Executive.")
         self.event_queue = event_queue
         self.playback_device = playback_device
         self.playback = True
-        self.llm_url = llm_url
         self.prompt_file = "prompts/executive.md"
         self.llm_temperature = 0.2
         self.reply_temperature = 0.7
@@ -35,6 +76,62 @@ class Executive(threading.Thread):
         self.rec_dir = "DCIM"
         self.speaking = False
         self.running = True
+        self.configure_llm(
+            llm_backend=llm_backend,
+            llm_url=llm_url,
+            llm_model=llm_model,
+            gemini_api_key=gemini_api_key,
+            llm_api_key=llm_api_key,
+        )
+        logger.info(
+            "Initializing Executive with %s LLM (%s at %s).",
+            self.llm_backend,
+            self.llm_model,
+            self.llm_url,
+        )
+
+    @staticmethod
+    def _resolve_api_key(*candidates: Optional[str]) -> Optional[str]:
+        for candidate in candidates:
+            if candidate:
+                cleaned = candidate.strip().strip("\"'").strip()
+                if cleaned:
+                    return cleaned
+        return None
+
+    def configure_llm(
+        self,
+        llm_backend: str = "local",
+        llm_url: Optional[str] = None,
+        llm_model: Optional[str] = None,
+        gemini_api_key: Optional[str] = None,
+        llm_api_key: Optional[str] = None,
+    ):
+        """Configure the LLM backend ('local', 'openai', or 'gemini')."""
+        backend = (llm_backend or "local").lower()
+        defaults = _BACKEND_DEFAULTS.get(backend)
+        if defaults is None:
+            supported = ", ".join(repr(k) for k in _BACKEND_DEFAULTS)
+            raise ValueError(
+                f"Unsupported LLM backend: {llm_backend!r}. Expected one of: {supported}."
+            )
+
+        env_candidates = [os.environ.get(var) for var in defaults["env_vars"]]
+        explicit_candidates = (
+            [llm_api_key, gemini_api_key] if backend == "gemini" else [llm_api_key]
+        )
+        api_key = self._resolve_api_key(*explicit_candidates, *env_candidates)
+        if defaults["key_required"] and not api_key:
+            env_hint = ", ".join(defaults["env_vars"])
+            raise ValueError(
+                f"{backend} backend requires an API key via llm_api_key or {env_hint}."
+            )
+
+        self.llm_backend = backend
+        self.llm_api_key = api_key
+        self.llm_model = llm_model or defaults["model"]
+        url = llm_url or defaults["url"]
+        self.llm_url = url.format(model=self.llm_model) if "{model}" in url else url
     
     def clear_context(self):
         # Save the context if there's anything in there
@@ -147,32 +244,169 @@ class Executive(threading.Thread):
             except Exception as e:
                 logger.info(f"[Playback Error]: {e}")
             
+    def _is_native_gemini(self) -> bool:
+        return (
+            self.llm_backend == "gemini"
+            and not self.llm_url.rstrip("/").endswith("/chat/completions")
+        )
+
+    @staticmethod
+    def _to_gemini_payload(payload: dict) -> dict:
+        """Convert OpenAI-style chat completion payload to Gemini generateContent JSON."""
+        system_parts = []
+        contents = []
+        tool_names_by_id = {}
+        pending_tool_parts = []
+
+        def flush_tool_parts():
+            if pending_tool_parts:
+                contents.append({"role": "user", "parts": list(pending_tool_parts)})
+                pending_tool_parts.clear()
+
+        for msg in payload.get("messages", []):
+            role = msg.get("role")
+            if role == "system":
+                if msg.get("content"):
+                    system_parts.append({"text": msg["content"]})
+                continue
+
+            if role == "tool":
+                tc_id = msg.get("tool_call_id")
+                tool_name = msg.get("name") or tool_names_by_id.get(tc_id) or "unknown_tool"
+                raw_content = msg.get("content")
+                try:
+                    parsed = json.loads(raw_content) if isinstance(raw_content, str) else raw_content
+                except (TypeError, ValueError):
+                    parsed = raw_content
+                response_obj = parsed if isinstance(parsed, dict) else {"result": parsed}
+                pending_tool_parts.append(
+                    {
+                        "functionResponse": {
+                            "name": tool_name,
+                            "response": response_obj,
+                        }
+                    }
+                )
+                continue
+
+            flush_tool_parts()
+            if role == "user":
+                contents.append({"role": "user", "parts": [{"text": msg.get("content") or ""}]})
+            elif role == "assistant":
+                parts = []
+                if msg.get("content"):
+                    parts.append({"text": msg["content"]})
+                for tc in msg.get("tool_calls") or []:
+                    fn = tc["function"]
+                    raw_args = fn.get("arguments")
+                    args = (
+                        raw_args
+                        if isinstance(raw_args, dict)
+                        else (json.loads(raw_args) if raw_args else {})
+                    )
+                    if tc.get("id"):
+                        tool_names_by_id[tc["id"]] = fn["name"]
+                    part = {"functionCall": {"name": fn["name"], "args": args}}
+                    sig = (tc.get("extra_content") or {}).get("google", {}).get("thought_signature")
+                    if sig:
+                        part["thoughtSignature"] = sig
+                    parts.append(part)
+                if parts:
+                    contents.append({"role": "model", "parts": parts})
+
+        flush_tool_parts()
+
+        gemini_payload = {"contents": contents}
+        if system_parts:
+            gemini_payload["systemInstruction"] = {"parts": system_parts}
+        if "temperature" in payload:
+            gemini_payload["generationConfig"] = {"temperature": payload["temperature"]}
+        if payload.get("tools"):
+            gemini_payload["tools"] = [
+                {"functionDeclarations": [t["function"] for t in payload["tools"]]}
+            ]
+        if payload.get("tool_choice") == "auto":
+            gemini_payload["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
+        return gemini_payload
+
+    @staticmethod
+    def _from_gemini_response(data: dict) -> dict:
+        """Convert Gemini generateContent JSON into OpenAI-style chat completion dict."""
+        candidates = data.get("candidates") or []
+        if not candidates:
+            raise RuntimeError(f"Gemini returned no candidates: {json.dumps(data)}")
+
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        text_chunks = []
+        tool_calls = []
+        for idx, part in enumerate(parts):
+            if "functionCall" in part:
+                fc = part["functionCall"]
+                tc = {
+                    "id": fc.get("id") or f"call_{idx}",
+                    "type": "function",
+                    "function": {
+                        "name": fc["name"],
+                        "arguments": json.dumps(fc.get("args") or {}),
+                    },
+                }
+                if "thoughtSignature" in part:
+                    tc["extra_content"] = {
+                        "google": {"thought_signature": part["thoughtSignature"]}
+                    }
+                tool_calls.append(tc)
+            elif "text" in part and not part.get("thought"):
+                text_chunks.append(part["text"])
+
+        message = {
+            "role": "assistant",
+            "content": "\n".join(text_chunks) if text_chunks else None,
+        }
+        if tool_calls:
+            message["tool_calls"] = tool_calls
+        return {"choices": [{"message": message}]}
+
     def post_chat_completion(self, payload: dict, timeout: float = 30.0) -> dict:
-        body = json.dumps(payload).encode("utf-8")
+        use_native_gemini = self._is_native_gemini()
+        wire_payload = self._to_gemini_payload(payload) if use_native_gemini else payload
+        body = json.dumps(wire_payload).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if self.llm_api_key:
+            # Gemini API keys (AIza... and AQ...) work reliably via x-goog-api-key;
+            # Bearer is reserved for OAuth2 access tokens (ya29...) so AQ keys aren't misparsed.
+            if self.llm_backend == "gemini" and not self.llm_api_key.startswith("ya29."):
+                headers["x-goog-api-key"] = self.llm_api_key
+            else:
+                headers["Authorization"] = f"Bearer {self.llm_api_key}"
         req = urllib.request.Request(
             self.llm_url,
             data=body,
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                raw_resp = json.loads(resp.read().decode("utf-8"))
+                return (
+                    self._from_gemini_response(raw_resp)
+                    if use_native_gemini
+                    else raw_resp
+                )
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"HTTP {e.code} from llama-server: {detail}") from e
+            raise RuntimeError(f"HTTP {e.code} from {self.llm_backend} LLM: {detail}") from e
         except urllib.error.URLError as e:
             raise RuntimeError(f"Connection failed to {self.llm_url}: {e.reason}") from e
-    
-    def send_to_llm(self, text):
-        """Sends text to llama.cpp /completion and extracts 'content'."""
+
+    def send_to_llm(self, text: str) -> Optional[str]:
+        """Sends text to the configured chat completions endpoint and extracts 'content'."""
         # Append user turn
         self.context.append({"role": "user", "content": text})
-        
+
         # Turn 1: model decides whether to call a tool
         first = self.post_chat_completion(
             {
-                "model": "local",
+                "model": self.llm_model,
                 "temperature": self.llm_temperature,
                 "messages": self.context,
                 "tools": TOOLS,
@@ -192,18 +426,19 @@ class Executive(threading.Thread):
             )
             return reply
 
-        # Append assistant message with tool_calls (ensure content is a string, not None)
-        self.context.append(
-            {
-                "role": "assistant",
-                "content": msg.get("content") or "",
-                "tool_calls": tool_calls,
-            }
-        )
-        
+        # Append assistant message with tool_calls (preserve provider extensions like Gemini thought_signature)
+        assistant_msg = {
+            "role": "assistant",
+            "content": msg.get("content") or "",
+            "tool_calls": tool_calls,
+        }
+        if "extra_content" in msg:
+            assistant_msg["extra_content"] = msg["extra_content"]
+        self.context.append(assistant_msg)
+
         # Execute requested tools and append role="tool" responses
         ctx = ToolContext(worldstate=self.worldstate)
-        for tc in tool_calls:
+        for idx, tc in enumerate(tool_calls):
             fn = tc["function"]
             tool_name = fn["name"]
             tool_args = fn.get("arguments")
@@ -212,7 +447,7 @@ class Executive(threading.Thread):
             self.context.append(
                 {
                     "role": "tool",
-                    "tool_call_id": tc["id"],
+                    "tool_call_id": tc.get("id") or f"call_{idx}",
                     "content": tool_output,
                 }
             )
@@ -220,7 +455,7 @@ class Executive(threading.Thread):
         # Turn 2: model synthesizes the final answer from tool output
         second = self.post_chat_completion(
             {
-                "model": "local",
+                "model": self.llm_model,
                 "temperature": self.reply_temperature,
                 "messages": self.context,
                 "tools": TOOLS,
@@ -230,7 +465,7 @@ class Executive(threading.Thread):
         self.context.append(
             {
                 "role": "assistant",
-                "content": reply
+                "content": reply,
             }
         )
         return reply

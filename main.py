@@ -8,6 +8,7 @@ This program reads the world state, waits for events, and then performs motor co
 import argparse
 import logging
 import math
+import os
 import signal
 import sys
 import threading
@@ -53,7 +54,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-def parse_args():
+def parse_args(argv=None):
     """ Parse commandline arguments. """
     parser = argparse.ArgumentParser(
         description="Rotobot controller."
@@ -106,12 +107,43 @@ def parse_args():
         help="Base pivot effort - how fast should the robot rotate",
     )
     parser.add_argument(
+        "--llm-backend",
+        type=str.lower,
+        choices=["local", "openai", "gemini"],
+        default=(os.environ.get("LLM_BACKEND") or "local").lower(),
+        help="LLM backend for Executive ('local', 'openai', or 'gemini', default: local)",
+    )
+    parser.add_argument(
+        "--llm-model",
+        type=str,
+        default=os.environ.get("LLM_MODEL"),
+        help="Model name for Executive LLM (default: 'local', 'gpt-4o-mini', or 'gemini-flash-latest')",
+    )
+    parser.add_argument(
+        "--llm-url",
+        type=str,
+        default=os.environ.get("LLM_URL"),
+        help="Override LLM endpoint URL for Executive",
+    )
+    parser.add_argument(
+        "--llm-api-key",
+        type=str,
+        default=None,
+        help="API key for Executive LLM (defaults to LLM_API_KEY / provider env var)",
+    )
+    parser.add_argument(
+        "--gemini-api-key",
+        type=str,
+        default=None,
+        help="Gemini API key (alias for --llm-api-key when using Gemini)",
+    )
+    parser.add_argument(
         "-l", "--loglevel",
         type=str.upper,
         choices=["DEBUG","INFO","WARNING","ERROR","CRITICAL"],
         default="WARNING"
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 def twist(bot, linear_cm_s: float, angular_deg_s: float):
     """Drive the robot at a target linear (cm/s) and angular (deg/s) velocity.
@@ -278,7 +310,17 @@ def main():
     # TODO: Initialize the Telemetry Thread
 
     # Start the brains of the operation.
-    executive = Executive(eventloop, worldstate, nav, args.speaker)
+    executive = Executive(
+        eventloop,
+        worldstate,
+        nav,
+        args.speaker,
+        llm_url=args.llm_url,
+        llm_backend=args.llm_backend,
+        llm_model=args.llm_model,
+        gemini_api_key=args.gemini_api_key,
+        llm_api_key=args.llm_api_key,
+    )
 
     try:
         audiolistener.start()

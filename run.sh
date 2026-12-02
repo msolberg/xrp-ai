@@ -6,14 +6,16 @@ podman run --rm -it \
   --device /dev/video0 \
   --group-add keep-groups \
   --security-opt label=disable \
-  -e XDG_RUNTIME_DIR=/run/user/1001 \
-  -e PULSE_SERVER=unix:/run/user/1002/pulse/native \
-  -v /run/user/$(id -u)/pipewire-0:/run/user/1001/pipewire-0 \
-  -v /run/user/$(id -u)/pulse:/run/user/1001/pulse \
+  -e GEMINI_API_KEY \
+  -e GOOGLE_API_KEY \
+  -e OPENAI_API_KEY \
+  -e LLM_API_KEY \
+  -e LLM_BACKEND \
+  -e LLM_MODEL \
+  -e LLM_URL \
   -v ./voices:/app/voices:Z \
   -v ./sounds:/app/sounds:Z \
   -v ./models:/app/models:Z \
-  -v ./DCIM:/app/DCIM:Z \
   -v ./vosk-cache:/app/.cache/vosk:Z \
-  xrp-ai:latest --loglevel INFO
+  xrp-ai:latest --loglevel INFO "$@"
 
