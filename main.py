@@ -22,6 +22,7 @@ from state.eventloop import EventLoop, RotobotEvent
 from nodes.audio_listener_node import AudioListener
 from nodes.computer_vision_node import CameraWatcher
 from nodes.executive_node import Executive
+from nodes.navigator_node import Navigator
 
 RUNNING = True
 SERIAL_PORT = "/dev/ttyACM0"
@@ -128,9 +129,10 @@ def twist(bot, linear_cm_s: float, angular_deg_s: float):
     right_speed = round(linear_cm_s + turn_cm_s, 3)
     bot.drive_speed(left_speed, right_speed)
 
-def motor_control_loop(bot, worldstate):
+def motor_control_loop(bot, worldstate, nav):
     """ Motor Control Loop. """
     ws = worldstate
+    nav = nav
     while RUNNING and not STOP_EVENT.is_set():
         # Start by updating the world state.
         dist = bot.read_rangefinder()
@@ -150,6 +152,9 @@ def motor_control_loop(bot, worldstate):
             linear_cm_s, angular_deg_s = track_person(ws)
         elif ws.behavior == "FOLLOWING":
             linear_cm_s, angular_deg_s = follow_person(ws)
+        elif ws.behavior == "DRIVING":
+            linear_cm_s = nav.target_linear_velocity
+            angular_deg_s = nav.target_angular_velocity
         else:
             linear_cm_s, angular_deg_s = 0.0, 0.0
 
@@ -220,7 +225,12 @@ def main():
 
     # Initialize the World State
     worldstate = WorldState()
-
+    nav = Navigator()
+    
+    # Make sure we're not driving anywhere
+    nav.set_target_angular_velocity(0)
+    nav.set_target_linear_velocity(0)
+    
     # Start the Event Loop
     eventloop = EventLoop()
     start_event = RotobotEvent("PROGRAM_START")
@@ -235,7 +245,7 @@ def main():
     # TODO: Initialize the Telemetry Thread
 
     # Start the brains of the operation.
-    executive = Executive(eventloop, worldstate, args.speaker)
+    executive = Executive(eventloop, worldstate, nav, args.speaker)
 
     try:
         audiolistener.start()
@@ -247,7 +257,7 @@ def main():
         
         with XRPController(port=args.port) as bot:
             try:
-                motor_control_loop(bot, worldstate)
+                motor_control_loop(bot, worldstate, nav)
             except KeyboardInterrupt:
                 logger.info("Interrupted by user.")
             finally:
