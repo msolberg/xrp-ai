@@ -6,11 +6,12 @@ This program reads the world state, waits for events, and then performs motor co
 """
 
 import argparse
+import logging
+import math
 import signal
 import sys
 import threading
 import time
-import logging
 
 from xrp_usb_controller import XRPController
 from serial.serialutil import SerialException
@@ -26,7 +27,9 @@ RUNNING = True
 SERIAL_PORT = "/dev/ttyACM0"
 STOP_EVENT = threading.Event()
 
-DRIVE_EFFORT = .8
+WHEEL_TRACK_CM = 15.5     # Distance between left and right wheel centers (cm)
+DRIVE_SPEED_CM_S = 30.0   # Base forward cruising speed (cm/s)
+TURN_SPEED_DEG_S = 120.0   # Base rotational speed (deg/s)
 FUDGE = .2
 STOP_DISTANCE = 40
 
@@ -109,6 +112,22 @@ def parse_args():
     )
     return parser.parse_args()
 
+def twist(bot, linear_cm_s: float, angular_deg_s: float):
+    """Drive the robot at a target linear (cm/s) and angular (deg/s) velocity.
+
+    Uses standard ROS sign convention: positive linear_cm_s drives forward,
+    and positive angular_deg_s rotates counter-clockwise (left).
+    """
+    if linear_cm_s == 0.0 and angular_deg_s == 0.0:
+        bot.drive_stop()
+        return
+
+    angular_rad_s = math.radians(angular_deg_s)
+    turn_cm_s = (angular_rad_s * WHEEL_TRACK_CM) / 2.0
+    left_speed = round(linear_cm_s - turn_cm_s, 3)
+    right_speed = round(linear_cm_s + turn_cm_s, 3)
+    bot.drive_speed(left_speed, right_speed)
+
 def motor_control_loop(bot, worldstate):
     """ Motor Control Loop. """
     ws = worldstate
@@ -125,101 +144,68 @@ def motor_control_loop(bot, worldstate):
         right_dist = bot.get_right_encoder_position()
         logger.debug(f"Right Distance: {right_dist}")
         ws.update_odometry(left_dist, right_dist, imu['heading'])
-        
-        # Drive, based on current behavior
-        if ws.behavior == "IDLE":
-            # Stop the motors
-            bot.drive_stop()
-        elif ws.behavior == "TRACKING":
-            # Track the person in view
-            if (worldstate.perception.target_label == "person"):
-                track_person(bot, worldstate)
+
+        # Compute target velocity (linear cm/s, angular deg/s) from current behavior
+        if ws.behavior == "TRACKING":
+            linear_cm_s, angular_deg_s = track_person(ws)
         elif ws.behavior == "FOLLOWING":
-            follow_person(bot, worldstate)
+            linear_cm_s, angular_deg_s = follow_person(ws)
+        else:
+            linear_cm_s, angular_deg_s = 0.0, 0.0
+
+        # Prevent forward motion into an obstacle regardless of behavior
+        if linear_cm_s > 0.0 and dist is not None and 0 < dist <= STOP_DISTANCE:
+            linear_cm_s = 0.0
+
+        twist(bot, linear_cm_s, angular_deg_s)
         STOP_EVENT.wait(0.02)
     return
 
-def track_person(bot, worldstate):
+def track_person(worldstate):
+    """Return target (linear_cm_s, angular_deg_s) to pivot toward a person."""
     behavior, perception, odometry, diagnostics, orientation = worldstate.get_snapshot()
-    logger.info(f"tracking person at {perception.target_error_x}")
-    if behavior == "TRACKING":
-        left_effort = 0
-        right_effort = 0
-        forward_effort = 0
-        
-        dist = perception.obstacle_distance_cm
-        if dist is not None and 0 < dist <= STOP_DISTANCE:
-            # Do not run into an obstacle!
-            forward_effort = 0
+    if behavior != "TRACKING" or perception.target_label != "person":
+        return 0.0, 0.0
 
-        offset_x = perception.target_error_x
-        if abs(offset_x > .4):
-            # No need to strain if we're close to the center
-            offset_x = 0
-        # This sets up a pivot
-        # TODO - not proportial
-        left_effort = DRIVE_EFFORT * offset_x
-        right_effort = DRIVE_EFFORT * (offset_x * -1)
-        
-        # Adjust motor effort
-        bot.drive_effort(left_effort, right_effort)
+    offset_x = perception.target_error_x
+    logger.info(f"tracking person at {offset_x}")
+    if abs(offset_x) < FUDGE:
+        # No need to strain if we're close to the center
+        return 0.0, 0.0
 
-def follow_person(bot, worldstate):
+    # Positive offset_x means target is on the right -> turn clockwise (negative angular velocity)
+    angular_deg_s = -TURN_SPEED_DEG_S * offset_x
+    return 0.0, angular_deg_s
+
+def follow_person(worldstate):
+    """Return target (linear_cm_s, angular_deg_s) to follow a person or search if lost."""
     behavior, perception, odometry, diagnostics, orientation = worldstate.get_snapshot()
-    logger.info(f"following person at {perception.target_error_x}")
-    if behavior == "FOLLOWING":
-        left_effort = 0
-        right_effort = 0
-        dist = perception.obstacle_distance_cm
-        
-        offset_x = perception.target_error_x
-        last_error_x = perception.target_last_error_x
-        # If there's a person, we're following.
-        if worldstate.perception.target_label == "person":
-            logger.debug(f"Following person. error_x is {offset_x}")
-            if dist is not None and 0 < dist <= STOP_DISTANCE:
-                bot.drive_stop()
-                return
-            else:
-                # This sets up a pivot
-                left_effort = DRIVE_EFFORT * offset_x
-                right_effort = DRIVE_EFFORT * (offset_x * -1)
-                
-                # Right now we're pivoting.
-                # If we want to follow, we have to get rid of the negative efforts
-                if offset_x < -FUDGE:
-                    # Target is on the left - slow the left motor
-                    left_effort = DRIVE_EFFORT * abs(offset_x ** .5)
-                    right_effort = DRIVE_EFFORT
-                elif -FUDGE <= offset_x <= FUDGE:
-                    # Target is in the middle - full speed
-                    left_effort = DRIVE_EFFORT
-                    right_effort = DRIVE_EFFORT
-                elif offset_x > FUDGE:
-                    # Target is on the right - slow the right motor
-                    left_effort = DRIVE_EFFORT
-                    right_effort = DRIVE_EFFORT * abs(offset_x ** .5)
-            
-                # Round out the numbers
-                left_effort = round(left_effort, 3)
-                right_effort = round(right_effort, 3)
-        
-        else: # No person
-            logger.debug(f"Lost person. Last error_x was {last_error_x}")
-            if dist is not None and 0 < dist <= STOP_DISTANCE:
-                bot.drive_stop()
-                return
-            # Pivot slowly and wait for someone to enter the frame.
-            GOVERNOR = .5
-            if last_error_x <= 0:
-                left_effort = -DRIVE_EFFORT * GOVERNOR
-                right_effort = DRIVE_EFFORT * GOVERNOR
-            elif last_error_x > 0:
-                left_effort = DRIVE_EFFORT * GOVERNOR
-                right_effort = -DRIVE_EFFORT * GOVERNOR
-            
-        # Adjust motor effort
-        bot.drive_effort(left_effort, right_effort)
+    if behavior != "FOLLOWING":
+        return 0.0, 0.0
+
+    dist = perception.obstacle_distance_cm
+    offset_x = perception.target_error_x
+    last_error_x = perception.target_last_error_x
+    logger.info(f"following person at {offset_x}")
+
+    if dist is not None and 0 < dist <= STOP_DISTANCE:
+        return 0.0, 0.0
+
+    if perception.target_label == "person":
+        logger.debug(f"Following person. error_x is {offset_x}")
+        if abs(offset_x) <= FUDGE:
+            # Target is in the middle - drive straight ahead
+            return DRIVE_SPEED_CM_S, 0.0
+        # Steer proportionally toward the person while driving forward
+        angular_deg_s = -TURN_SPEED_DEG_S * offset_x
+        return DRIVE_SPEED_CM_S, angular_deg_s
+
+    # No person in frame: pivot slowly in the direction last seen
+    logger.debug(f"Lost person. Last error_x was {last_error_x}")
+    search_turn_deg_s = TURN_SPEED_DEG_S * 0.5
+    if last_error_x <= 0:
+        return 0.0, search_turn_deg_s
+    return 0.0, -search_turn_deg_s
 
 def main():
     """ Main loop """
