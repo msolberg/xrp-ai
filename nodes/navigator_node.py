@@ -10,7 +10,7 @@ class Navigator():
         logger.info("Initializing Navigator.")
         self._lock = threading.Lock()
         self.target_heading = 0.0
-        self.target_heading_tol = 2
+        self.target_heading_tol = 5
         self.target_angular_velocity = 0.0
         self.target_angular_velocity_tol = 0
         self.target_linear_velocity = 0.0

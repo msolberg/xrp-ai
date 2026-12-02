@@ -106,14 +106,14 @@ class Executive(threading.Thread):
             elif 'turn left' in event.payload['text']:
                 _, _, _, _, orientation = self.worldstate.get_snapshot()
                 self.nav.set_target_heading(orientation.heading + 90)
-                self.nav.set_target_angular_velocity(120.0)
+                self.nav.set_target_angular_velocity(90.0)
                 self.nav.set_target_linear_velocity(0.0)
                 self.worldstate.update_behavior("TURNING")
                 self.play_wav('sounds/coin.wav')
             elif 'turn right' in event.payload['text']:
                 _, _, _, _, orientation = self.worldstate.get_snapshot()
                 self.nav.set_target_heading(orientation.heading - 90)
-                self.nav.set_target_angular_velocity(-120.0)
+                self.nav.set_target_angular_velocity(-90.0)
                 self.nav.set_target_linear_velocity(0.0)
                 self.worldstate.update_behavior("TURNING")
                 self.play_wav('sounds/coin.wav')
