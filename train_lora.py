@@ -87,6 +87,7 @@ def _parse_tool_arguments(raw_args: Any) -> Dict[str, Any]:
 def normalize_messages_for_template(messages: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Normalize Executive JSONL messages for ``tokenizer.apply_chat_template``."""
     normalized: List[Dict[str, Any]] = []
+    tool_names_by_id: Dict[str, str] = {}
 
     for msg in messages:
         role = msg.get("role")
@@ -105,12 +106,15 @@ def normalize_messages_for_template(messages: Sequence[Dict[str, Any]]) -> List[
             clean_tool_calls = []
             for idx, tc in enumerate(raw_tool_calls):
                 fn = tc.get("function") or {}
+                tc_id = tc.get("id") or f"call_{idx}"
+                name = fn.get("name") or ""
+                tool_names_by_id[tc_id] = name
                 clean_tool_calls.append(
                     {
-                        "id": tc.get("id") or f"call_{idx}",
+                        "id": tc_id,
                         "type": tc.get("type") or "function",
                         "function": {
-                            "name": fn.get("name") or "",
+                            "name": name,
                             "arguments": _parse_tool_arguments(fn.get("arguments")),
                         },
                     }
@@ -130,14 +134,16 @@ def normalize_messages_for_template(messages: Sequence[Dict[str, Any]]) -> List[
                 if isinstance(raw_content, str)
                 else json.dumps(raw_content, ensure_ascii=False)
             )
+            tc_id = msg.get("tool_call_id") or ""
+            tool_name = msg.get("name") or tool_names_by_id.get(tc_id)
             tool_msg: Dict[str, Any] = {
                 "role": "tool",
                 "content": content_str,
             }
-            if msg.get("tool_call_id"):
-                tool_msg["tool_call_id"] = msg["tool_call_id"]
-            if msg.get("name"):
-                tool_msg["name"] = msg["name"]
+            if tc_id:
+                tool_msg["tool_call_id"] = tc_id
+            if tool_name:
+                tool_msg["name"] = tool_name
             normalized.append(tool_msg)
 
     # Ensure conversation ends on a completed assistant response (not a pending tool call).
@@ -400,6 +406,18 @@ def _resolve_torch_dtype(dtype_name: str):
     return torch.float32
 
 
+def _dtype_kwarg(compute_dtype: Any) -> Dict[str, Any]:
+    """Use ``dtype`` on newer transformers (>=4.56) and ``torch_dtype`` on older releases."""
+    import transformers
+
+    try:
+        major, minor = (int(p) for p in transformers.__version__.split(".")[:2])
+        key = "dtype" if (major, minor) >= (4, 56) else "torch_dtype"
+    except ValueError:
+        key = "torch_dtype"
+    return {key: compute_dtype}
+
+
 def _find_llama_cpp_tool(filename: str, llama_cpp_dir: Optional[str]) -> Optional[Path]:
     """Locate a llama.cpp conversion script or binary."""
     candidates: List[Path] = []
@@ -490,8 +508,8 @@ def merge_and_quantize_gguf(
     merge_dtype = torch.float16 if torch.cuda.is_available() else torch.float32
     base = AutoModelForCausalLM.from_pretrained(
         base_model,
-        torch_dtype=merge_dtype,
         device_map="auto" if torch.cuda.is_available() else None,
+        **_dtype_kwarg(merge_dtype),
     )
     peft_model = PeftModel.from_pretrained(base, str(adapter_dir))
     merged = peft_model.merge_and_unload()
@@ -820,6 +838,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     compute_dtype = _resolve_torch_dtype(args.dtype)
+    if args.qlora:
+        if not torch.cuda.is_available():
+            logger.error(
+                "--qlora requires a CUDA GPU (torch.cuda.is_available() is False on this host). "
+                "Run on a CUDA-enabled machine/Jetson, or omit --qlora for non-quantized training."
+            )
+            return 1
+        try:
+            import bitsandbytes  # noqa: F401
+            from transformers import BitsAndBytesConfig
+        except ImportError as exc:
+            logger.error("QLoRA requires bitsandbytes and compatible transformers: %s", exc)
+            return 1
+    elif not torch.cuda.is_available():
+        logger.warning(
+            "No CUDA GPU detected (torch.cuda.is_available() is False); training on CPU will be slow."
+        )
+
     logger.info(
         "Preparing LoRA post-training: base_model=%s, target_gguf=%s, device=%s, dtype=%s, qlora=%s",
         args.base_model,
@@ -861,11 +897,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     model_kwargs: Dict[str, Any] = {}
     if args.qlora:
-        try:
-            from transformers import BitsAndBytesConfig
-        except ImportError as exc:
-            logger.error("QLoRA requires bitsandbytes and compatible transformers: %s", exc)
-            return 1
         model_kwargs["quantization_config"] = BitsAndBytesConfig(
             load_in_4bit=True,
             bnb_4bit_quant_type="nf4",
@@ -874,10 +905,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         model_kwargs["device_map"] = "auto"
     else:
-        model_kwargs["torch_dtype"] = compute_dtype
+        model_kwargs.update(_dtype_kwarg(compute_dtype))
         if torch.cuda.is_available():
             model_kwargs["device_map"] = "auto"
 
+    logger.info("Loading base model %s (first run downloads ~3.1 GB from Hugging Face)...", args.base_model)
     model = AutoModelForCausalLM.from_pretrained(args.base_model, **model_kwargs)
     model.config.use_cache = False
 

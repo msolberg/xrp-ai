@@ -133,6 +133,25 @@ class Executive(threading.Thread):
         url = llm_url or defaults["url"]
         self.llm_url = url.format(model=self.llm_model) if "{model}" in url else url
     
+    def save_training_data(self):
+        """Append the current conversation context to training_data.jsonl for LoRA training."""
+        if any(m.get("role") == "user" for m in self.context) and any(
+            m.get("role") == "assistant" for m in self.context
+        ):
+            try:
+                filename = os.path.join(self.rec_dir, "training_data.jsonl")
+                record = {
+                    "messages": self.context,
+                    "tools": TOOLS,
+                    "backend": self.llm_backend,
+                    "model": self.llm_model,
+                    "timestamp": int(time.time()),
+                }
+                with open(filename, "a", encoding="utf-8") as file:
+                    file.write(json.dumps(record, ensure_ascii=False) + "\n")
+            except Exception as e:
+                logger.info(f"Unable to save training data - {e}")
+
     def clear_context(self):
         # Save the context if there's anything in there
         if len(self.context) > 0:
@@ -142,6 +161,7 @@ class Executive(threading.Thread):
                     json.dump(self.context, file, indent=4)
             except Exception as e:
                 logger.info(f"Unable to save context - {e}")
+        self.save_training_data()
         # Read the prompt from the a file
         prompt = "You are a helpful robot."
         try:
