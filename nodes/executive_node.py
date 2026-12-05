@@ -457,7 +457,7 @@ class Executive(threading.Thread):
         self.context.append(assistant_msg)
 
         # Execute requested tools and append role="tool" responses
-        ctx = ToolContext(worldstate=self.worldstate)
+        ctx = ToolContext(worldstate=self.worldstate, nav=self.nav)
         for idx, tc in enumerate(tool_calls):
             fn = tc["function"]
             tool_name = fn["name"]
