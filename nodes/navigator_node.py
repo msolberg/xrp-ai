@@ -31,3 +31,13 @@ class Navigator():
         with self._lock:
             logger.debug(f"Setting target linear velocity {velocity}")
             self.target_linear_velocity = velocity
+
+    def get_snapshot(self):
+        """Return a thread-safe copy of current navigation targets."""
+        with self._lock:
+            return {
+                "target_heading": self.target_heading,
+                "target_heading_tol": self.target_heading_tol,
+                "target_angular_velocity": self.target_angular_velocity,
+                "target_linear_velocity": self.target_linear_velocity,
+            }

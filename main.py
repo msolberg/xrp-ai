@@ -209,8 +209,9 @@ def turn(worldstate, nav):
     if behavior != "TURNING":
         return 0.0, 0.0
 
-    # See if we're at the target heading
-    error_x = abs(orientation.heading - nav.target_heading)
+    # See if we're at the target heading (shortest signed angular difference in [-180, 180))
+    signed_error = (nav.target_heading - orientation.heading + 180.0) % 360.0 - 180.0
+    error_x = abs(signed_error)
     if error_x < nav.target_heading_tol:
         # We're here! Go IDLE
         ws.update_behavior('IDLE')
@@ -220,8 +221,7 @@ def turn(worldstate, nav):
     # Angular velocity should have already been set by the executive.
     # If it wasn't, just use the default
     if nav.target_angular_velocity == 0.0:
-        # Not sure how we got here
-        angular_velocity = TURN_SPEED_DEG_S
+        angular_velocity = TURN_SPEED_DEG_S if signed_error >= 0.0 else -TURN_SPEED_DEG_S
     else:
         angular_velocity = nav.target_angular_velocity
 
