@@ -47,13 +47,13 @@ class AudioListener(threading.Thread):
             self.audio_queue.put(bytes(indata))
 
     def process_text(self, text):
-        if text.strip() == "huh":
-            pass
-        else:
-            # Make a robot text event and drop it in the event queue
-            logger.info(f"Got {text} from microphone - sending VOICE_COMMAND")
-            event = RotobotEvent('VOICE_COMMAND', {"text": text})
-            self.event_queue.put(event)
+        cleaned = (text or "").strip()
+        if not cleaned or cleaned == "huh":
+            return
+        # Make a robot text event and drop it in the event queue
+        logger.info(f"Got {cleaned} from microphone - sending VOICE_COMMAND")
+        event = RotobotEvent('VOICE_COMMAND', {"text": cleaned})
+        self.event_queue.put(event)
 
     def _get_output_filename(self):
         # Returns the name of the next audio file to write
