@@ -34,9 +34,14 @@ class OrientationState:
 @dataclass
 class DiagnosticsState:
     battery_volts: float = 8.4
-    jetson_temp_c: float = 40.0
+    pico_temp_c: float = 40.0
     comm_drop_count: int = 0
     last_pico_ping: float = 0.0
+    jetson_power_watts: float = 4.0
+    jetson_mem_total: int = 7315216
+    jetson_mem_available: int = 6449656
+    jetson_gpu_load_pct: float = 0.0
+    jetson_load_avg_1m: float = 0.0
 
 class WorldState:
     def __init__(self):
@@ -97,8 +102,16 @@ class WorldState:
     def update_diagnostics(self, volts: float, temp_c: float):
         with self._lock:
             self.diagnostics.battery_volts = volts
-            self.diagnostics.jetson_temp_c = temp_c
+            self.diagnostics.pico_temp_c = temp_c
             self.diagnostics.last_pico_ping = time.time()
+
+    def update_jetson_diagnostics(self, watts: float, mem_total: int, mem_available: int, gpu_load_pct: float, load_avg_1m: float):
+        with self._lock:
+            self.jetson_power_watts = watts
+            self.jetson_mem_total = mem_total
+            self.jetson_mem_available = mem_available
+            self.jetson_gpu_load_pct = gpu_load_pct
+            self.jetson_load_avg_1m = load_avg_1m
 
     # --- Fast Consumer Snapshot ---
 
