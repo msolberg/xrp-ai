@@ -8,6 +8,7 @@ This program reads the world state, waits for events, and then performs motor co
 import argparse
 import logging
 import math
+import glob
 import os
 import signal
 import sys
@@ -145,6 +146,44 @@ def parse_args(argv=None):
     )
     return parser.parse_args(argv)
 
+def update_diagnostics(bot, imu, worldstate):
+    """Update the robot diagnostics with data from the PICO and the Jetson"""
+    # Query the battery level on the pico
+    volts = bot.get_battery_voltage()
+    if volts:
+        worldstate.update_diagnostics(volts, imu['temperature'])
+    else:
+        logger.debug(f"Unable to query battery voltage: {volts}")
+
+    try:
+        # Get power stats from the Jetson:
+        base = glob.glob("/sys/bus/i2c/drivers/ina3221/1-0040/hwmon/hwmon*")[0]
+        with open(os.path.join(base, "in1_input")) as vf, \
+             open(os.path.join(base, "curr1_input")) as cf:
+            mv = int(vf.read())
+            ma = int(cf.read())
+        watts = round((mv * ma) / 1_000_000.0, 2)
+        
+        # Get memory usage from the Jetson:
+        mem = {}
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k,v = line.split(":", 1)
+                mem[k] = int(v.split()[0])
+            mem_total = mem['MemTotal']
+            mem_available = mem['MemAvailable']
+        
+        # Get GPU and CPU usage from the Jetson:
+        with open("/sys/devices/platform/17000000.gpu/load") as f:
+            gpu_load_pct = int(f.read()) / 10.0
+        with open("/proc/loadavg") as f:
+            load_avg_1m = float(f.read().split()[0])
+        
+        worldstate.update_jetson_diagnostics(watts, mem_total, mem_available, gpu_load_pct, load_avg_1m)
+    except Exception as e:
+        logger.debug("Unable to read Jetson stats: {e}")
+        return None
+
 def twist(bot, linear_cm_s: float, angular_deg_s: float):
     """Drive the robot at a target linear (cm/s) and angular (deg/s) velocity.
 
@@ -165,7 +204,10 @@ def motor_control_loop(bot, worldstate, nav):
     """ Motor Control Loop. """
     ws = worldstate
     nav = nav
+    loop_count = 0
     while RUNNING and not STOP_EVENT.is_set():
+        loop_count += 1
+        
         # Start by updating the world state.
         dist = bot.read_rangefinder()
         logger.debug(f"Rangefinder distance: {dist}cm")
@@ -178,6 +220,10 @@ def motor_control_loop(bot, worldstate, nav):
         right_dist = bot.get_right_encoder_position()
         logger.debug(f"Right Distance: {right_dist}")
         ws.update_odometry(left_dist, right_dist, imu['heading'])
+        # Only update the diagnostics every 10th run
+        if loop_count % 50 == 0:
+            update_diagnostics(bot, imu, ws)
+            loop_count = 0
 
         # Compute target velocity (linear cm/s, angular deg/s) from current behavior
         if ws.behavior == "TRACKING":

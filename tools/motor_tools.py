@@ -191,7 +191,12 @@ def get_robot_state(ctx: ToolContext) -> Dict[str, Any]:
         },
         "diagnostics": {
             "battery_volts": round(diagnostics.battery_volts, 2),
-            "jetson_temp_c": round(diagnostics.jetson_temp_c, 1),
+            "pico_temp_c": round(diagnostics.pico_temp_c, 1),
+            "jetson_power_watts": round(diagnostics.jetson_power_watts, 2),
+            "jetson_mem_total": round(diagnostics.jetson_mem_total, 1),
+            "jetson_mem_available": round(diagnostics.jetson_mem_available, 1),
+            "jetson_gpu_load_pct": round(diagnostics.jetson_gpu_load_pct, 2),
+            "jetson_load_avg_1m": round(diagnostics.jetson_load_avg_1m, 2)
         },
         "navigation": {
             "target_heading_deg": round(float(nav_state["target_heading"]), 2),
