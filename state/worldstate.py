@@ -43,6 +43,12 @@ class DiagnosticsState:
     jetson_gpu_load_pct: float = 0.0
     jetson_load_avg_1m: float = 0.0
 
+@dataclass
+class EnvironmentState:
+    air_temperature_c: float = 24.00
+    air_humidity_pct: float = 48.00
+    air_pressure_hpa: float = 986.00
+
 class WorldState:
     def __init__(self):
         logger.info("Initializing World State.")
@@ -51,6 +57,7 @@ class WorldState:
         self.odometry = OdometryState()
         self.orientation = OrientationState()
         self.diagnostics = DiagnosticsState()
+        self.environment = EnvironmentState()
         self.behavior: str = "IDLE"
 
     # --- Worker Ingestion Methods (Thread-Safe) ---
@@ -113,6 +120,18 @@ class WorldState:
             self.jetson_gpu_load_pct = gpu_load_pct
             self.jetson_load_avg_1m = load_avg_1m
 
+    def get_environment(self):
+        """Return a shallow copy of the environment data"""
+        with self._lock:
+            return EnvironmentState(**self.environment.__dict__)
+    
+    def update_environment(self, temperature: float, humidity: float, pressure: float):
+        logger.debug(f"Updating Environment with {temperature}, {humidity}, and {pressure}.")
+        with self._lock:
+            self.air_temperature_c = temperature
+            self.air_humidity_pct = humidity
+            self.air_pressure_hpa = pressure
+    
     # --- Fast Consumer Snapshot ---
 
     def get_snapshot(self):

@@ -6,3 +6,5 @@ piper-tts
 numpy
 opencv-python
 ultralytics
+smbus2
+bme680

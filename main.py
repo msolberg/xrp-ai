@@ -18,6 +18,8 @@ import time
 from xrp_usb_controller import XRPController
 from serial.serialutil import SerialException
 
+import smbus2, bme680
+
 from state.worldstate import WorldState
 from state.eventloop import EventLoop, RotobotEvent
 
@@ -181,8 +183,15 @@ def update_diagnostics(bot, imu, worldstate):
         
         worldstate.update_jetson_diagnostics(watts, mem_total, mem_available, gpu_load_pct, load_avg_1m)
     except Exception as e:
-        logger.debug("Unable to read Jetson stats: {e}")
+        logger.debug(f"Unable to read Jetson stats: {e}")
         return None
+
+def update_environment(bme, worldstate):
+    try:
+        bme.get_sensor_data()
+        worldstate.update_environment(bme.data.temperature, bme.data.humidity, bme.data.pressure)
+    except Exception as e:
+        logger.debug(f"Unable to read BME688: {e}")
 
 def twist(bot, linear_cm_s: float, angular_deg_s: float):
     """Drive the robot at a target linear (cm/s) and angular (deg/s) velocity.
@@ -200,7 +209,7 @@ def twist(bot, linear_cm_s: float, angular_deg_s: float):
     right_speed = round(linear_cm_s + turn_cm_s, 3)
     bot.drive_speed(left_speed, right_speed)
 
-def motor_control_loop(bot, worldstate, nav):
+def motor_control_loop(bot, worldstate, nav, bme):
     """ Motor Control Loop. """
     ws = worldstate
     nav = nav
@@ -223,6 +232,8 @@ def motor_control_loop(bot, worldstate, nav):
         # Only update the diagnostics every 10th run
         if loop_count % 50 == 0:
             update_diagnostics(bot, imu, ws)
+            if bme:
+                update_environment(bme, ws)
             loop_count = 0
 
         # Compute target velocity (linear cm/s, angular deg/s) from current behavior
@@ -334,6 +345,14 @@ def main():
 
     logger.info("Starting main thread.")
 
+    # Initialize the BME688
+    bme = False
+    try:
+        bus = smbus2.SMBus(7)
+        bme = bme680.BME680(0x77, i2c_device=bus)
+    except Exception as e:
+        logger.info(f"Unable to initialize the BME688: {e}")
+
     # Initialize the World State
     worldstate = WorldState()
     nav = Navigator()
@@ -378,7 +397,7 @@ def main():
         
         with XRPController(port=args.port) as bot:
             try:
-                motor_control_loop(bot, worldstate, nav)
+                motor_control_loop(bot, worldstate, nav, bme)
             except KeyboardInterrupt:
                 logger.info("Interrupted by user.")
             finally:
