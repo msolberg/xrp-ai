@@ -301,6 +301,40 @@ class CameraWatcher(threading.Thread):
         error_x = (center_x - half_width) / half_width
         return max(-1.0, min(1.0, error_x))
 
+    @staticmethod
+    def _object_event_payload(obj: DetectedObject, now: Optional[float] = None) -> dict:
+        """Build a JSON-serializable payload dict for an object lifecycle event."""
+        payload = {
+            "object_id": obj.object_id,
+            "label": obj.label,
+            "class_id": obj.class_id,
+            "confidence": round(obj.confidence, 3),
+            "bbox": list(obj.bbox),
+            "error_x": round(obj.error_x, 3),
+            "first_seen": obj.first_seen,
+            "last_seen": obj.last_seen,
+            "seen_count": obj.seen_count,
+        }
+        if now is not None:
+            payload["last_seen_ago_s"] = round(max(0.0, now - obj.last_seen), 3)
+        return payload
+
+    def _emit_object_events(self, tracking, now: float) -> None:
+        """Publish OBJECT_APPEARED and OBJECT_DISAPPEARED events to event_queue."""
+        if self.event_queue is None:
+            return
+        for obj in tracking.appeared:
+            self.event_queue.put(
+                RotobotEvent("OBJECT_APPEARED", self._object_event_payload(obj))
+            )
+        for obj in tracking.disappeared:
+            self.event_queue.put(
+                RotobotEvent(
+                    "OBJECT_DISAPPEARED",
+                    self._object_event_payload(obj, now=now),
+                )
+            )
+
     def _update_worldstate_vision(
         self,
         person_info,
@@ -389,13 +423,13 @@ class CameraWatcher(threading.Thread):
                 raw_detections = self.extract_detections(results, self.model, frame)
                 tracking = self.tracker.update(raw_detections, now=now)
                 for obj in tracking.appeared:
-                    logger.info(
+                    logger.debug(
                         f"New object detected: {obj.object_id} ({obj.label}, "
                         f"conf={obj.confidence:.2f}, error_x={obj.error_x:.2f})"
                     )
                 for obj in tracking.disappeared:
                     age_s = max(0.0, now - obj.last_seen)
-                    logger.info(
+                    logger.debug(
                         f"Object expired: {obj.object_id} ({obj.label}, "
                         f"seen_count={obj.seen_count}, last_seen={age_s:.2f}s ago)"
                     )
@@ -411,6 +445,7 @@ class CameraWatcher(threading.Thread):
                     detections=tracking.objects,
                     now=now,
                 )
+                self._emit_object_events(tracking, now)
                 
                 if self.output:
                     if self.annotate_video:
