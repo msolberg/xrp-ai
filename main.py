@@ -37,6 +37,7 @@ DRIVE_SPEED_CM_S = 30.0   # Base forward cruising speed (cm/s)
 TURN_SPEED_DEG_S = 120.0   # Base rotational speed (deg/s)
 FUDGE = .2
 STOP_DISTANCE = 40
+OBSTACLE_CLEAR_HYSTERESIS_CM = 5.0
 
 # signal handling and logging
 def signal_handler(sig, frame):
@@ -209,11 +210,12 @@ def twist(bot, linear_cm_s: float, angular_deg_s: float):
     right_speed = round(linear_cm_s + turn_cm_s, 3)
     bot.drive_speed(left_speed, right_speed)
 
-def motor_control_loop(bot, worldstate, nav, bme):
+def motor_control_loop(bot, worldstate, nav, bme, eventloop=None):
     """ Motor Control Loop. """
     ws = worldstate
     nav = nav
     loop_count = 0
+    was_blocked_by_obstacle = False
     while RUNNING and not STOP_EVENT.is_set():
         loop_count += 1
         
@@ -250,8 +252,39 @@ def motor_control_loop(bot, worldstate, nav, bme):
             linear_cm_s, angular_deg_s = 0.0, 0.0
 
         # Prevent forward motion into an obstacle regardless of behavior
-        if linear_cm_s > 0.0 and dist is not None and 0 < dist <= STOP_DISTANCE:
+        blocked_by_obstacle = (
+            linear_cm_s > 0.0
+            and dist is not None
+            and 0 < dist <= STOP_DISTANCE
+        )
+        if blocked_by_obstacle:
             linear_cm_s = 0.0
+            if not was_blocked_by_obstacle:
+                was_blocked_by_obstacle = True
+                logger.info(
+                    f"Driving stopped by obstacle at {dist:.1f}cm "
+                    f"(stop distance: {STOP_DISTANCE}cm)"
+                )
+                if eventloop is not None:
+                    eventloop.put(
+                        RotobotEvent(
+                            "DRIVING_STOPPED",
+                            {
+                                "reason": "obstacle",
+                                "distance_cm": round(float(dist), 2),
+                                "stop_distance_cm": STOP_DISTANCE,
+                                "behavior": ws.behavior,
+                                "heading_deg": round(float(imu["heading"]), 2),
+                            },
+                        )
+                    )
+        elif (
+            linear_cm_s <= 0.0
+            or dist is None
+            or dist <= 0
+            or dist > STOP_DISTANCE + OBSTACLE_CLEAR_HYSTERESIS_CM
+        ):
+            was_blocked_by_obstacle = False
 
         twist(bot, linear_cm_s, angular_deg_s)
         STOP_EVENT.wait(0.02)
@@ -397,7 +430,7 @@ def main():
         
         with XRPController(port=args.port) as bot:
             try:
-                motor_control_loop(bot, worldstate, nav, bme)
+                motor_control_loop(bot, worldstate, nav, bme, eventloop=eventloop)
             except KeyboardInterrupt:
                 logger.info("Interrupted by user.")
             finally:
