@@ -2,16 +2,17 @@ import time
 import queue
 import threading
 import logging
+import math
 import json
 import os
-from typing import List, Optional
+from typing import List, Optional, Tuple
 import torch
 from ultralytics import YOLO
 from ultralytics.utils import LOGGER
 import cv2
 
 from state.eventloop import RotobotEvent
-from state.worldstate import DetectedObject, WorldState
+from state.worldstate import DetectedObject, ObjectSignature, ObjectTracker, WorldState
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,7 @@ class CameraWatcher(threading.Thread):
         self.use_half = bool(torch.cuda.is_available())
         logger.info(f"YOLO inference using CUDA FP16: {self.use_half}")
         self.worldstate = worldstate
+        self.tracker = ObjectTracker(object_ttl_s=4.0, tentative_ttl_s=1.0, min_hits=5)
         
         self._stop_event = threading.Event()
         self._last_write_time = None
@@ -156,12 +158,96 @@ class CameraWatcher(threading.Thread):
             conf = float(boxes.conf[i].item())
             yield cls_id, cls_name, coords, conf
 
-    def extract_detections(self, results, model, frame_width: int) -> List[DetectedObject]:
-        """Extract all YOLO detections as DetectedObject entries regardless of class."""
+    @staticmethod
+    def _extract_appearance_signature(frame, coords) -> Tuple[float, ...]:
+        """Extract a compact 2x2 normalized color-grid signature from a frame crop."""
+        if (
+            frame is None
+            or not hasattr(frame, "shape")
+            or len(frame.shape) < 2
+            or not hasattr(frame, "__getitem__")
+        ):
+            return ()
+
+        frame_h, frame_w = int(frame.shape[0]), int(frame.shape[1])
+        if frame_h <= 0 or frame_w <= 0:
+            return ()
+
+        x1 = max(0, min(frame_w - 1, int(math.floor(coords[0]))))
+        y1 = max(0, min(frame_h - 1, int(math.floor(coords[1]))))
+        x2 = max(0, min(frame_w, int(math.ceil(coords[2]))))
+        y2 = max(0, min(frame_h, int(math.ceil(coords[3]))))
+        if x2 <= x1 or y2 <= y1:
+            return ()
+
+        crop = frame[y1:y2, x1:x2]
+        if len(crop.shape) >= 3 and crop.shape[2] >= 3:
+            crop = crop[:, :, :3]
+
+        ch, cw = int(crop.shape[0]), int(crop.shape[1])
+        if ch >= 2 and cw >= 2:
+            my, mx = ch // 2, cw // 2
+            quads = (
+                crop[:my, :mx],
+                crop[:my, mx:],
+                crop[my:, :mx],
+                crop[my:, mx:],
+            )
+        else:
+            quads = (crop, crop, crop, crop)
+
+        features: List[float] = []
+        for quad in quads:
+            if len(quad.shape) >= 3:
+                means = quad.mean(axis=(0, 1))
+                for val in means:
+                    features.append(round(float(val) / 255.0, 4))
+            else:
+                features.append(round(float(quad.mean()) / 255.0, 4))
+        return tuple(features)
+
+    def _build_signature(
+        self,
+        cls_id: int,
+        coords,
+        frame,
+        frame_width: int,
+        frame_height: int,
+    ) -> ObjectSignature:
+        """Build a normalized spatial + optional appearance signature for a detection."""
+        x1, y1, x2, y2 = coords
+        if frame_width > 0 and frame_height > 0:
+            cx = max(0.0, min(1.0, ((x1 + x2) / 2.0) / frame_width))
+            cy = max(0.0, min(1.0, ((y1 + y2) / 2.0) / frame_height))
+            bw = max(0.0, min(1.0, (x2 - x1) / frame_width))
+            bh = max(0.0, min(1.0, (y2 - y1) / frame_height))
+        else:
+            cx, cy, bw, bh = 0.0, 0.0, 0.0, 0.0
+
+        appearance = self._extract_appearance_signature(frame, coords)
+        return ObjectSignature(
+            class_id=cls_id,
+            center=(round(cx, 4), round(cy, 4)),
+            size=(round(bw, 4), round(bh, 4)),
+            appearance=appearance,
+        )
+
+    def extract_detections(self, results, model, frame_or_width) -> List[DetectedObject]:
+        """Extract all YOLO detections as DetectedObject entries with signatures."""
+        if isinstance(frame_or_width, int):
+            frame = None
+            frame_width = frame_or_width
+            frame_height = self.height
+        else:
+            frame = frame_or_width
+            frame_width = self._get_frame_width(frame)
+            frame_height = self._get_frame_height(frame)
+
         detections: List[DetectedObject] = []
         for cls_id, cls_name, coords, conf in self._iter_detections(results, model):
             bbox = tuple(int(round(v)) for v in coords)
             error_x = self._compute_error_x(coords, frame_width)
+            signature = self._build_signature(cls_id, coords, frame, frame_width, frame_height)
             detections.append(
                 DetectedObject(
                     label=cls_name,
@@ -169,6 +255,7 @@ class CameraWatcher(threading.Thread):
                     confidence=conf,
                     bbox=bbox,
                     error_x=error_x,
+                    signature=signature,
                 )
             )
         return detections
@@ -198,6 +285,12 @@ class CameraWatcher(threading.Thread):
             return int(frame.shape[1])
         return self.width
 
+    def _get_frame_height(self, frame) -> int:
+        """Return frame height in pixels, falling back to configured capture height."""
+        if frame is not None and hasattr(frame, "shape") and len(frame.shape) >= 2:
+            return int(frame.shape[0])
+        return self.height
+
     def _compute_error_x(self, bbox, frame_width: int) -> float:
         """Compute normalized horizontal offset in [-1.0, 1.0] from frame center."""
         if frame_width <= 0:
@@ -213,19 +306,20 @@ class CameraWatcher(threading.Thread):
         person_info,
         frame,
         detections: Optional[List[DetectedObject]] = None,
+        now: Optional[float] = None,
     ):
-        """Update WorldState with the latest primary person target and all detections."""
+        """Update WorldState with the latest primary person target and tracked objects."""
         if self.worldstate is None:
             return
         if person_info is None:
-            self.worldstate.update_vision(None, None, 0.0, objects=detections)
+            self.worldstate.update_vision(None, None, 0.0, objects=detections, now=now)
             return
 
         coords, _ = person_info
         frame_width = self._get_frame_width(frame)
         error_x = self._compute_error_x(coords, frame_width)
         bbox = tuple(int(round(v)) for v in coords)
-        self.worldstate.update_vision("person", bbox, error_x, objects=detections)
+        self.worldstate.update_vision("person", bbox, error_x, objects=detections, now=now)
     
     def record(self):
         """Record the video stream to a file"""
@@ -290,15 +384,33 @@ class CameraWatcher(threading.Thread):
                 inference_ms = (time.perf_counter() - inference_start) * 1000.0
                 labeled_frame = results[0].plot()
                 
-                # Extract all detections and find the primary person target
-                frame_width = self._get_frame_width(frame)
-                detections = self.extract_detections(results, self.model, frame_width)
+                # Extract all detections, reconcile identities over time, and find primary person
+                now = time.time()
+                raw_detections = self.extract_detections(results, self.model, frame)
+                tracking = self.tracker.update(raw_detections, now=now)
+                for obj in tracking.appeared:
+                    logger.info(
+                        f"New object detected: {obj.object_id} ({obj.label}, "
+                        f"conf={obj.confidence:.2f}, error_x={obj.error_x:.2f})"
+                    )
+                for obj in tracking.disappeared:
+                    age_s = max(0.0, now - obj.last_seen)
+                    logger.info(
+                        f"Object expired: {obj.object_id} ({obj.label}, "
+                        f"seen_count={obj.seen_count}, last_seen={age_s:.2f}s ago)"
+                    )
                 person_info = self.find_primary_person(results, self.model)
                 logger.debug(
-                    f"Found person at {person_info}; {len(detections)} object(s) total "
-                    f"(inference: {inference_ms:.1f}ms)"
+                    f"Found person at {person_info}; {len(tracking.objects)} tracked "
+                    f"(+{len(tracking.appeared)}/-{len(tracking.disappeared)}, "
+                    f"inference: {inference_ms:.1f}ms)"
                 )
-                self._update_worldstate_vision(person_info, frame, detections=detections)
+                self._update_worldstate_vision(
+                    person_info,
+                    frame,
+                    detections=tracking.objects,
+                    now=now,
+                )
                 
                 if self.output:
                     if self.annotate_video:
