@@ -1,6 +1,6 @@
 from typing import Any, Dict
 
-from tools.base import Tool
+from tools.base import Tool, ToolContext
 
 def _require_context(ctx: ToolContext) -> None:
     """Ensure WorldState is present on the tool context."""
@@ -21,7 +21,7 @@ def get_environment(ctx: ToolContext) -> Dict[str, Any]:
 
 ENVIRONMENT_TOOL = Tool(
     name="get_environment",
-    handler="get_environment",
+    handler=get_environment,
     needs_context=True,
     schema={
         "name": "get_environment",

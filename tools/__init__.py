@@ -5,12 +5,14 @@ from typing import Any, Dict, List, Union
 from tools.base import Tool, ToolContext
 from tools.math_tools import CALCULATOR_TOOL
 from tools.motor_tools import MOTOR_TOOLS
+from tools.environmental_tools import ENVIRONMENT_TOOL
 
 logger = logging.getLogger(__name__)
 
 _ALL_TOOLS: List[Tool] = [
     CALCULATOR_TOOL,
     *MOTOR_TOOLS,
+    ENVIRONMENT_TOOL,
 ]
 
 _REGISTRY: Dict[str, Tool] = {tool.name: tool for tool in _ALL_TOOLS}

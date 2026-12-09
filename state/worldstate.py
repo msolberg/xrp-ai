@@ -128,9 +128,9 @@ class WorldState:
     def update_environment(self, temperature: float, humidity: float, pressure: float):
         logger.debug(f"Updating Environment with {temperature}, {humidity}, and {pressure}.")
         with self._lock:
-            self.air_temperature_c = temperature
-            self.air_humidity_pct = humidity
-            self.air_pressure_hpa = pressure
+            self.environment.air_temperature_c = temperature
+            self.environment.air_humidity_pct = humidity
+            self.environment.air_pressure_hpa = pressure
     
     # --- Fast Consumer Snapshot ---
 
