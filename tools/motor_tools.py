@@ -182,6 +182,15 @@ def get_robot_state(ctx: ToolContext) -> Dict[str, Any]:
             ),
             "target_label": perception.target_label,
             "target_error_x": round(perception.target_error_x, 3),
+            "objects": [
+                {
+                    "label": obj.label,
+                    "confidence": round(obj.confidence, 3),
+                    "bbox": list(obj.bbox),
+                    "error_x": round(obj.error_x, 3),
+                }
+                for obj in perception.objects
+            ],
         },
         "odometry": {
             "linear_velocity_cm_s": round(odometry.linear_velocity, 2),
@@ -336,8 +345,8 @@ GET_ROBOT_STATE_TOOL = Tool(
         "name": "get_robot_state",
         "description": (
             "Read the robot's current state, including behavior, IMU orientation/heading, "
-            "rangefinder obstacle distance, camera person detection, wheel odometry, diagnostics, "
-            "and current navigation targets."
+            "rangefinder obstacle distance, camera person detection and detected objects, "
+            "wheel odometry, diagnostics, and current navigation targets."
         ),
         "parameters": {
             "type": "object",

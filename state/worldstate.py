@@ -1,10 +1,20 @@
 import time
 import threading
 import logging
-from dataclasses import dataclass, field
-from typing import Optional, Tuple, List
+from dataclasses import dataclass, field, replace
+from typing import Optional, Tuple, List, Sequence
 
 logger = logging.getLogger(__name__)
+
+@dataclass(frozen=True)
+class DetectedObject:
+    """Single YOLO object detection in the camera frame."""
+
+    label: str
+    class_id: int
+    confidence: float
+    bbox: Tuple[int, int, int, int]
+    error_x: float
 
 @dataclass
 class PerceptionState:
@@ -13,6 +23,8 @@ class PerceptionState:
     target_error_x: float = 0.0          # Normalized [-1.0, 1.0]
     target_last_error_x: float = 0.0     # This is the last time we saw it.
     target_timestamp: float = 0.0
+    objects: List[DetectedObject] = field(default_factory=list)
+    objects_timestamp: float = 0.0
     obstacle_distance_cm: float = 2.0     # Ultrasonic rangefinder (HC-SR04)
     rangefinder_timestamp: float = 0.0
 
@@ -67,8 +79,15 @@ class WorldState:
             logger.info(f"Setting behavior to {behavior}")
             self.behavior = behavior
     
-    def update_vision(self, label: Optional[str], bbox: Optional[Tuple[int, int, int, int]], error_x: float):
+    def update_vision(
+        self,
+        label: Optional[str],
+        bbox: Optional[Tuple[int, int, int, int]],
+        error_x: float,
+        objects: Optional[Sequence[DetectedObject]] = None,
+    ):
         with self._lock:
+            now = time.time()
             self.perception.target_label = label
             self.perception.target_bbox = bbox
             self.perception.target_error_x = error_x
@@ -76,7 +95,10 @@ class WorldState:
             # This will save the last error_x so the robot can guess where to look
             if error_x != 0:
                 self.perception.target_last_error_x = error_x
-            self.perception.target_timestamp = time.time()
+            self.perception.target_timestamp = now
+            if objects is not None:
+                self.perception.objects = list(objects)
+                self.perception.objects_timestamp = now
 
     def update_rangefinder(self, distance_cm: float):
         with self._lock:
@@ -139,7 +161,7 @@ class WorldState:
         with self._lock:
             return (
                 self.behavior,
-                PerceptionState(**self.perception.__dict__),
+                replace(self.perception, objects=list(self.perception.objects)),
                 OdometryState(**self.odometry.__dict__),
                 DiagnosticsState(**self.diagnostics.__dict__),
                 OrientationState(**self.orientation.__dict__)

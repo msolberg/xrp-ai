@@ -4,13 +4,14 @@ import threading
 import logging
 import json
 import os
+from typing import List, Optional
 import torch
 from ultralytics import YOLO
 from ultralytics.utils import LOGGER
 import cv2
 
 from state.eventloop import RotobotEvent
-from state.worldstate import WorldState
+from state.worldstate import DetectedObject, WorldState
 
 logger = logging.getLogger(__name__)
 
@@ -132,34 +133,71 @@ class CameraWatcher(threading.Thread):
         output = cv2.addWeighted(frame, 0.5, overlay, 0.5, 0)
         return output
 
+    @staticmethod
+    def _resolve_class_name(model, cls_id: int) -> str:
+        """Resolve a YOLO class ID to its human-readable label."""
+        names = getattr(model, "names", None)
+        if isinstance(names, dict):
+            return str(names.get(cls_id, cls_id))
+        if isinstance(names, (list, tuple)) and 0 <= cls_id < len(names):
+            return str(names[cls_id])
+        return str(cls_id)
+
+    def _iter_detections(self, results, model):
+        """Yield (cls_id, cls_name, coords, conf) tuples from YOLO inference results."""
+        if not results or len(results) == 0 or results[0].boxes is None:
+            return
+
+        boxes = results[0].boxes
+        for i in range(len(boxes)):
+            cls_id = int(boxes.cls[i].item())
+            cls_name = self._resolve_class_name(model, cls_id)
+            coords = boxes.xyxy[i].tolist()
+            conf = float(boxes.conf[i].item())
+            yield cls_id, cls_name, coords, conf
+
+    def extract_detections(self, results, model, frame_width: int) -> List[DetectedObject]:
+        """Extract all YOLO detections as DetectedObject entries regardless of class."""
+        detections: List[DetectedObject] = []
+        for cls_id, cls_name, coords, conf in self._iter_detections(results, model):
+            bbox = tuple(int(round(v)) for v in coords)
+            error_x = self._compute_error_x(coords, frame_width)
+            detections.append(
+                DetectedObject(
+                    label=cls_name,
+                    class_id=cls_id,
+                    confidence=conf,
+                    bbox=bbox,
+                    error_x=error_x,
+                )
+            )
+        return detections
+
     def find_primary_person(self, results, model):
         """
         Finds person detections and returns the primary target (largest bounding box).
-        Returns (target_box, (x1, y1, x2, y2), conf, offset_x) or None if no person found.
+        Returns ((x1, y1, x2, y2), conf) or None if no person found.
         """
-        if not results or len(results) == 0 or results[0].boxes is None:
-            return None
-        
-        boxes = results[0].boxes
         best_target = None
         max_area = 0.0
-        
-        for i in range(len(boxes)):
-            cls_id = int(boxes.cls[i].item())
-            cls_name = model.names.get(cls_id, "")
-        
+
+        for cls_id, cls_name, coords, conf in self._iter_detections(results, model):
             if cls_name == "person" or cls_id == 0:
-                coords = boxes.xyxy[i].tolist()
                 x1, y1, x2, y2 = coords
-                conf = float(boxes.conf[i].item())
                 area = (x2 - x1) * (y2 - y1)
-                
+
                 if area > max_area:
                     max_area = area
                     best_target = ((x1, y1, x2, y2), conf)
-        
+
         return best_target
-    
+
+    def _get_frame_width(self, frame) -> int:
+        """Return frame width in pixels, falling back to configured capture width."""
+        if frame is not None and hasattr(frame, "shape") and len(frame.shape) >= 2:
+            return int(frame.shape[1])
+        return self.width
+
     def _compute_error_x(self, bbox, frame_width: int) -> float:
         """Compute normalized horizontal offset in [-1.0, 1.0] from frame center."""
         if frame_width <= 0:
@@ -170,23 +208,24 @@ class CameraWatcher(threading.Thread):
         error_x = (center_x - half_width) / half_width
         return max(-1.0, min(1.0, error_x))
 
-    def _update_worldstate_vision(self, person_info, frame):
-        """Update WorldState with the latest primary person detection or clear it."""
+    def _update_worldstate_vision(
+        self,
+        person_info,
+        frame,
+        detections: Optional[List[DetectedObject]] = None,
+    ):
+        """Update WorldState with the latest primary person target and all detections."""
         if self.worldstate is None:
             return
         if person_info is None:
-            self.worldstate.update_vision(None, None, 0.0)
+            self.worldstate.update_vision(None, None, 0.0, objects=detections)
             return
 
         coords, _ = person_info
-        frame_width = (
-            frame.shape[1]
-            if frame is not None and hasattr(frame, "shape") and len(frame.shape) >= 2
-            else self.width
-        )
+        frame_width = self._get_frame_width(frame)
         error_x = self._compute_error_x(coords, frame_width)
         bbox = tuple(int(round(v)) for v in coords)
-        self.worldstate.update_vision("person", bbox, error_x)
+        self.worldstate.update_vision("person", bbox, error_x, objects=detections)
     
     def record(self):
         """Record the video stream to a file"""
@@ -251,10 +290,15 @@ class CameraWatcher(threading.Thread):
                 inference_ms = (time.perf_counter() - inference_start) * 1000.0
                 labeled_frame = results[0].plot()
                 
-                # Here we have the inference results. Find the biggest person.
+                # Extract all detections and find the primary person target
+                frame_width = self._get_frame_width(frame)
+                detections = self.extract_detections(results, self.model, frame_width)
                 person_info = self.find_primary_person(results, self.model)
-                logger.debug(f"Found person at {person_info} (inference: {inference_ms:.1f}ms)")
-                self._update_worldstate_vision(person_info, frame)
+                logger.debug(
+                    f"Found person at {person_info}; {len(detections)} object(s) total "
+                    f"(inference: {inference_ms:.1f}ms)"
+                )
+                self._update_worldstate_vision(person_info, frame, detections=detections)
                 
                 if self.output:
                     if self.annotate_video:
