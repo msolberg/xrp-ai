@@ -1,3 +1,4 @@
+import time
 from typing import Any, Dict
 
 from tools.base import Tool, ToolContext
@@ -166,6 +167,7 @@ def get_robot_state(ctx: ToolContext) -> Dict[str, Any]:
     behavior, perception, odometry, diagnostics, orientation = ctx.worldstate.get_snapshot()
     nav_state = ctx.nav.get_snapshot()
 
+    now = time.time()
     return {
         "behavior": behavior,
         "orientation": {
@@ -182,6 +184,22 @@ def get_robot_state(ctx: ToolContext) -> Dict[str, Any]:
             ),
             "target_label": perception.target_label,
             "target_error_x": round(perception.target_error_x, 3),
+            "objects": [
+                {
+                    "object_id": obj.object_id,
+                    "label": obj.label,
+                    "confidence": round(obj.confidence, 3),
+                    "bbox": list(obj.bbox),
+                    "error_x": round(obj.error_x, 3),
+                    "visible": obj.visible,
+                    "first_seen": round(obj.first_seen, 3),
+                    "last_seen": round(obj.last_seen, 3),
+                    "last_seen_ago_s": round(max(0.0, now - obj.last_seen), 2)
+                    if obj.last_seen > 0.0
+                    else None,
+                }
+                for obj in perception.objects
+            ],
         },
         "odometry": {
             "linear_velocity_cm_s": round(odometry.linear_velocity, 2),
@@ -336,8 +354,8 @@ GET_ROBOT_STATE_TOOL = Tool(
         "name": "get_robot_state",
         "description": (
             "Read the robot's current state, including behavior, IMU orientation/heading, "
-            "rangefinder obstacle distance, camera person detection, wheel odometry, diagnostics, "
-            "and current navigation targets."
+            "rangefinder obstacle distance, camera person detection and detected objects, "
+            "wheel odometry, diagnostics, and current navigation targets."
         ),
         "parameters": {
             "type": "object",
