@@ -247,7 +247,7 @@ def motor_control_loop(bot, worldstate, nav, bme, eventloop=None):
             linear_cm_s = nav.target_linear_velocity
             angular_deg_s = nav.target_angular_velocity
         elif ws.behavior == "TURNING":
-            linear_cm_s, angular_deg_s = turn(ws, nav)
+            linear_cm_s, angular_deg_s = turn(ws, nav, eventloop)
         else:
             linear_cm_s, angular_deg_s = 0.0, 0.0
 
@@ -290,7 +290,7 @@ def motor_control_loop(bot, worldstate, nav, bme, eventloop=None):
         STOP_EVENT.wait(0.02)
     return
 
-def turn(worldstate, nav):
+def turn(worldstate, nav, eventloop=None):
     """Turn to the target heading and then go IDLE."""
     ws = worldstate
     nav = nav
@@ -305,6 +305,17 @@ def turn(worldstate, nav):
     if error_x < nav.target_heading_tol:
         # We're here! Go IDLE
         ws.update_behavior('IDLE')
+        if eventloop is not None:
+            eventloop.put(
+                RotobotEvent(
+                    "DRIVING_STOPPED",
+                    {
+                        "reason": "arrived",
+                        "behavior": ws.behavior,
+                        "heading_deg": round(orientation.heading, 2),
+                    },
+                )
+            )
         return 0.0, 0.0
 
     angular_velocity = 0.0
