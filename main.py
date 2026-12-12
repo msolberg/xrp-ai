@@ -194,6 +194,39 @@ def update_environment(bme, worldstate):
     except Exception as e:
         logger.debug(f"Unable to read BME688: {e}")
 
+def obstacle_check(nav, eventloop, dist):
+    """Check to see if we are blocked by an obstacle and handle logging and eventing"""
+    #TODO - this is a little jittery need to dampen the signal a bit.
+    logger.debug(f"Looking for obstacle at {dist:.1f}cm ")
+    if ( 0 < dist <= STOP_DISTANCE ):
+        # Log or alert if we were not blocked last turn
+        if not nav.get_blocked_by_obstacle():
+            nav.set_blocked_by_obstacle(True)
+            logger.info(f"Obstacle detected at {dist:.1f}cm ")
+            e = RotobotEvent( "OBSTACLE_DETECTED",
+                              {
+                                  "distance_cm": round(float(dist), 2),
+                                  "stop_distance_cm": STOP_DISTANCE,
+                              },
+                             )
+            eventloop.put(e)
+        return True
+    elif ( dist <= 0 or dist > STOP_DISTANCE + OBSTACLE_CLEAR_HYSTERESIS_CM ):
+        # We're clear - clear the flag in the navigator
+        if nav.get_blocked_by_obstacle():
+            nav.set_blocked_by_obstacle(False)
+            logger.info(f"Obstacle cleared - distance {dist}")
+            e = RotobotEvent( "OBSTACLE_CLEARED",
+                              {
+                                  "distance_cm": round(float(dist), 2),
+                                  "stop_distance_cm": STOP_DISTANCE,
+                              },
+                             )
+            eventloop.put(e)
+        return False
+    # We're between STOP_DISTANCE and OBSTACLE_CLEAR_HYSTERESIS_CM.
+    return True
+
 def twist(bot, linear_cm_s: float, angular_deg_s: float):
     """Drive the robot at a target linear (cm/s) and angular (deg/s) velocity.
 
@@ -215,7 +248,6 @@ def motor_control_loop(bot, worldstate, nav, bme, eventloop=None):
     ws = worldstate
     nav = nav
     loop_count = 0
-    was_blocked_by_obstacle = False
     while RUNNING and not STOP_EVENT.is_set():
         loop_count += 1
         
@@ -251,40 +283,11 @@ def motor_control_loop(bot, worldstate, nav, bme, eventloop=None):
         else:
             linear_cm_s, angular_deg_s = 0.0, 0.0
 
-        # Prevent forward motion into an obstacle regardless of behavior
-        blocked_by_obstacle = (
-            linear_cm_s > 0.0
-            and dist is not None
-            and 0 < dist <= STOP_DISTANCE
-        )
-        if blocked_by_obstacle:
-            linear_cm_s = 0.0
-            if not was_blocked_by_obstacle:
-                was_blocked_by_obstacle = True
-                logger.info(
-                    f"Driving stopped by obstacle at {dist:.1f}cm "
-                    f"(stop distance: {STOP_DISTANCE}cm)"
-                )
-                if eventloop is not None:
-                    eventloop.put(
-                        RotobotEvent(
-                            "DRIVING_STOPPED",
-                            {
-                                "reason": "obstacle",
-                                "distance_cm": round(float(dist), 2),
-                                "stop_distance_cm": STOP_DISTANCE,
-                                "behavior": ws.behavior,
-                                "heading_deg": round(float(imu["heading"]), 2),
-                            },
-                        )
-                    )
-        elif (
-            linear_cm_s <= 0.0
-            or dist is None
-            or dist <= 0
-            or dist > STOP_DISTANCE + OBSTACLE_CLEAR_HYSTERESIS_CM
-        ):
-            was_blocked_by_obstacle = False
+        # Override forward motion if obstacle - "Safety second!"
+        if(obstacle_check(nav, eventloop, dist)):
+            # Only block forward motion - allow backward motion to clear the obstacle
+            if linear_cm_s > 0.0:
+                linear_cm_s = 0.0
 
         twist(bot, linear_cm_s, angular_deg_s)
         STOP_EVENT.wait(0.02)
@@ -359,7 +362,7 @@ def follow_person(worldstate):
     last_error_x = perception.target_last_error_x
     logger.info(f"following person at {offset_x}")
 
-    if dist is not None and 0 < dist <= STOP_DISTANCE:
+    if 0 < dist <= STOP_DISTANCE:
         return 0.0, 0.0
 
     if perception.target_label == "person":
