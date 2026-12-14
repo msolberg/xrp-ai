@@ -40,6 +40,10 @@ class EventLoop:
     def get(self):
         """ Return the next event in the queue """
         return self.q.get(timeout=self.timeout)
+
+    def get_nowait(self):
+        """ Return the next event in the queue without waiting """
+        return self.q.get(block=False)
     
     def put(self, event: RotobotEvent):
         """ Push an event onto the queue """

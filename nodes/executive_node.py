@@ -186,6 +186,10 @@ class Executive(threading.Thread):
             self.nav.set_target_linear_velocity(0.0)
             self.worldstate.update_behavior("TRACKING")
             self.play_wav('sounds/coin.wav')
+        if event.event_type == "OBSTACLE_DETECTED":
+            resp = self.send_to_llm(f"Obstacle detected at {event.payload['distance_cm']}")
+        if event.event_type == "OBJECT_APPEARED":
+            resp = self.send_to_llm(f"{event.payload['label']} appeared at {event.payload['first_seen']}")
         if event.event_type == "VOICE_COMMAND":
             self.worldstate.update_behavior("IDLE")
             if 'hello' in event.payload['text']:
@@ -243,6 +247,52 @@ class Executive(threading.Thread):
             else:
                 resp = self.send_to_llm(event.payload['text'])
                 self.speak(resp)
+        try:
+            self.drain_event_queue()
+        except Exception as e:
+            logger.info(f"Error while clearing queue: {e}")
+    
+    def drain_event_queue(self):
+        """ If events arrived while we were handling the last event, drain them together and then drop the resulting concatenated event back on the queue. """
+        busy_queue = []
+        obstacle = None
+        detection = None
+        text = ""
+        
+        while True:
+            try:
+                e = self.event_queue.get_nowait()
+                busy_queue.append(e)
+            except queue.Empty:
+                break
+
+        # TODO - grossly simplifying here. Need to handle these events better
+        # in the future
+        for e in busy_queue:
+            if "OBSTACLE" in e.event_type:
+                # Just keep the last obstacle, cleared or not
+                obstacle = e
+            if "OBJECT" in e.event_type:
+                # Same with object detection
+                detection = e
+            if e.event_type == "VOICE_COMMAND":
+                # Concatenate all the voice commands together
+                text = text + ";" + e.payload['text']
+
+        # OK. If we have text, let's emit one new voice command
+        if text:
+            new_e = RotobotEvent("VOICE_COMMAND", {"text": text})
+            logger.info(f"Sending up dampened voice event {new_e}")
+            self.event_queue.put(new_e)
+        elif obstacle:
+            new_e = obstacle
+            logger.info(f"Sending up dampened obstacle event {new_e}")
+            self.event_queue.put(new_e)
+        elif detection:
+            new_e = detection
+            logger.info(f"Sending up dampened detection event {new_e}")
+            self.event_queue.put(new_e)
+        return True
 
     def play_wav(self, filename):
         """Plays a wav file"""

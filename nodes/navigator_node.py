@@ -9,6 +9,7 @@ class Navigator():
     def __init__(self):
         logger.info("Initializing Navigator.")
         self._lock = threading.Lock()
+        self.blocked_by_obstacle = False
         self.target_heading = 0.0
         self.target_heading_tol = 5
         self.target_angular_velocity = 0.0
@@ -41,3 +42,12 @@ class Navigator():
                 "target_angular_velocity": self.target_angular_velocity,
                 "target_linear_velocity": self.target_linear_velocity,
             }
+    
+    def get_blocked_by_obstacle(self):
+        with self._lock:
+            return self.blocked_by_obstacle
+
+    def set_blocked_by_obstacle(self, blocked):
+        with self._lock:
+            self.blocked_by_obstacle = blocked
+    
