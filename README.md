@@ -22,10 +22,13 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for a detailed breakdown of the threading
 
 - **Robot Base:** Experiential Robotics Platform (XRP) mobile robot with RP2040 controller, wheel encoders, IMU, and HC-SR04 ultrasonic rangefinder connected via USB serial (default `/dev/ttyACM0`).
 - **Companion Computer:** NVIDIA Jetson Orin Nano (`linux/arm64`) for the provided container build (CUDA `sm_87`), or a Linux host with Python 3.9+ and USB/audio/camera access for local development.
+- **Mounts** STL files are [here](cad). I tried to make a snap on mount for the Jetson, but it just wasn't resilient enough for driving around and bumping into things. You'll want to add three screws to hold the bottom of the mount [here](cad/orin-mount.stl) to the XRP chassis - I drilled small holes in mine. There's a battery sled [here](cad/battery_sled.stl) that can be adjusted to the size of your battery for the Jetson.
 - **Peripherals:**
   - USB webcam (`/dev/video0`, index `0` by default)
-  - USB/system microphone (index `0` by default)
-  - Speaker / audio output device (index `3` by default; optional—if unavailable, speech is logged instead of played)
+  - USB/system microphone (index `0` by default). I use the one on my webcam.
+  - Speaker / audio output device (index `3` by default; optional—if unavailable, speech is logged instead of played). I typically use a battery-powered bluetooth speaker and [run.sh](run.sh) passes pulseaudio and pipewire into the container.
+  - BME688 - BME688 from Adafruit (Product ID: 5046) plugged into the I2C bus on the Orin Nano.
+  - It's an XRP, so you can snap on just about anything. I really like the headlights [here](https://www.printables.com/model/924285-led-flashlight-for-the-xrp-robotic-kit) and the crossbow [here](https://www.printables.com/model/927561-nerf-crossbow-xrp)
 
 ### Software & Runtime Assets
 
