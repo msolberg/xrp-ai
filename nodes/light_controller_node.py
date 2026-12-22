@@ -9,12 +9,13 @@ logger = logging.getLogger(__name__)
 DEFAULT_LIGHT_MOTOR_ID = 3
 VALID_LIGHT_MODES = ("off", "solid", "pulse")
 DEFAULT_PULSE_SPEED_HZ = 0.5
+DEFAULT_MIN_BRIGHTNESS = 0.1
 
 MIN_SPEED_HZ = 0.1
 MAX_SPEED_HZ = 10.0
-SOLID_EPSILON = 0.05
-ANIMATION_EPSILON = 0.05
-ANIMATION_MIN_INTERVAL_S = 0.04
+SOLID_EPSILON = 0.01
+ANIMATION_EPSILON = 0.01
+ANIMATION_MIN_INTERVAL_S = 0.015
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -37,9 +38,14 @@ class LightController:
     ``step()`` to retrieve ``(motor_id, effort)`` updates for ``bot``.
     """
 
-    def __init__(self, motor_id: int = DEFAULT_LIGHT_MOTOR_ID):
+    def __init__(
+        self,
+        motor_id: int = DEFAULT_LIGHT_MOTOR_ID,
+        default_min_brightness: float = DEFAULT_MIN_BRIGHTNESS,
+    ):
         self._lock = threading.Lock()
         self.motor_id = int(motor_id)
+        self.default_min_brightness = _clamp(default_min_brightness, 0.0, 1.0)
         self.mode = "off"
         self.brightness = 0.0
         self.min_brightness = 0.0
@@ -93,14 +99,13 @@ class LightController:
         mode: str = "solid",
         brightness: float = 1.0,
         speed_hz: Optional[float] = None,
-        min_brightness: float = 0.0,
+        min_brightness: Optional[float] = None,
         duration_s: Optional[float] = None,
         now: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Configure light mode, brightness, and optional pulse speed/duration."""
         norm_mode = _normalize_mode(mode)
         bright = _clamp(brightness, 0.0, 1.0)
-        min_bright = _clamp(min_brightness, 0.0, bright)
 
         if duration_s is not None:
             duration_s = float(duration_s)
@@ -113,8 +118,11 @@ class LightController:
             min_bright = 0.0
             freq = 0.0
         elif norm_mode == "solid":
+            min_bright = 0.0
             freq = 0.0
         else:
+            raw_min = self.default_min_brightness if min_brightness is None else min_brightness
+            min_bright = _clamp(raw_min, 0.0, bright)
             raw_freq = DEFAULT_PULSE_SPEED_HZ if speed_hz is None else float(speed_hz)
             freq = _clamp(raw_freq, MIN_SPEED_HZ, MAX_SPEED_HZ)
 
@@ -154,7 +162,7 @@ class LightController:
         self,
         speed_hz: float = DEFAULT_PULSE_SPEED_HZ,
         brightness: float = 1.0,
-        min_brightness: float = 0.0,
+        min_brightness: Optional[float] = None,
         duration_s: Optional[float] = None,
         now: Optional[float] = None,
     ) -> Dict[str, Any]:

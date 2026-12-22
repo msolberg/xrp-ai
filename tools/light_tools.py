@@ -1,4 +1,4 @@
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from tools.base import Tool, ToolContext
 
@@ -13,25 +13,25 @@ def set_lights(
     ctx: ToolContext,
     mode: str = "solid",
     brightness: float = 1.0,
-    speed_hz: Optional[float] = None,
-    min_brightness: float = 0.0,
-    duration_s: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Control the robot's LED lights."""
     _require_context(ctx)
-    return ctx.lights.set_lights(
-        mode=mode,
-        brightness=brightness,
-        speed_hz=speed_hz,
-        min_brightness=min_brightness,
-        duration_s=duration_s,
-    )
+    state = ctx.lights.set_lights(mode=mode, brightness=brightness)
+    return {
+        "status": "ok",
+        "mode": state["mode"],
+        "brightness": state["brightness"],
+    }
 
 
 def get_lights_state(ctx: ToolContext) -> Dict[str, Any]:
-    """Return current mode, brightness, and effort for the robot's lights."""
+    """Return current mode and brightness for the robot's lights."""
     _require_context(ctx)
-    return ctx.lights.get_snapshot()
+    state = ctx.lights.get_snapshot()
+    return {
+        "mode": state["mode"],
+        "brightness": state["brightness"],
+    }
 
 
 SET_LIGHTS_TOOL = Tool(
@@ -52,18 +52,6 @@ SET_LIGHTS_TOOL = Tool(
                 "brightness": {
                     "type": "number",
                     "description": "Brightness 0.0-1.0.",
-                },
-                "speed_hz": {
-                    "type": "number",
-                    "description": "Pulse rate in Hz (0.1-10).",
-                },
-                "min_brightness": {
-                    "type": "number",
-                    "description": "Pulse low level 0.0-1.0.",
-                },
-                "duration_s": {
-                    "type": "number",
-                    "description": "Auto-off seconds.",
                 },
             },
             "required": ["mode"],

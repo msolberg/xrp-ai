@@ -211,7 +211,11 @@ def get_robot_state(ctx: ToolContext) -> Dict[str, Any]:
         },
     }
     if ctx.lights is not None:
-        state["lights"] = ctx.lights.get_snapshot()
+        light_state = ctx.lights.get_snapshot()
+        state["lights"] = {
+            "mode": light_state["mode"],
+            "brightness": light_state["brightness"],
+        }
     return state
 
 
