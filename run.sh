@@ -8,6 +8,7 @@ podman run --rm -it \
   --group-add keep-groups \
   --security-opt label=disable \
   -e GEMINI_API_KEY \
+  -e GEMINI_NO_THINKING \
   -e GOOGLE_API_KEY \
   -e OPENAI_API_KEY \
   -e LLM_API_KEY \

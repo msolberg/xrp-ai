@@ -143,6 +143,12 @@ def parse_args(argv=None):
         help="Gemini API key (alias for --llm-api-key when using Gemini)",
     )
     parser.add_argument(
+        "--no-thinking",
+        action="store_true",
+        default=os.environ.get("GEMINI_NO_THINKING", "").strip().lower() in ("1", "true", "yes", "on"),
+        help="Disable Gemini reasoning/thinking to speed up responses (or set GEMINI_NO_THINKING=1)",
+    )
+    parser.add_argument(
         "-l", "--loglevel",
         type=str.upper,
         choices=["DEBUG","INFO","WARNING","ERROR","CRITICAL"],
@@ -406,6 +412,7 @@ def main():
         llm_model=args.llm_model,
         gemini_api_key=args.gemini_api_key,
         llm_api_key=args.llm_api_key,
+        gemini_thinking=not args.no_thinking,
         lights=lights,
     )
 

@@ -62,6 +62,7 @@ class Executive(threading.Thread):
         llm_model: Optional[str] = None,
         gemini_api_key: Optional[str] = None,
         llm_api_key: Optional[str] = None,
+        gemini_thinking: bool = True,
         lights=None,
     ):
         super().__init__(daemon=True)
@@ -84,6 +85,7 @@ class Executive(threading.Thread):
             llm_model=llm_model,
             gemini_api_key=gemini_api_key,
             llm_api_key=llm_api_key,
+            gemini_thinking=gemini_thinking,
         )
         logger.info(
             "Initializing Executive with %s LLM (%s at %s).",
@@ -108,6 +110,7 @@ class Executive(threading.Thread):
         llm_model: Optional[str] = None,
         gemini_api_key: Optional[str] = None,
         llm_api_key: Optional[str] = None,
+        gemini_thinking: bool = True,
     ):
         """Configure the LLM backend ('local', 'openai', or 'gemini')."""
         backend = (llm_backend or "local").lower()
@@ -132,6 +135,7 @@ class Executive(threading.Thread):
         self.llm_backend = backend
         self.llm_api_key = api_key
         self.llm_model = llm_model or defaults["model"]
+        self.gemini_thinking = bool(gemini_thinking)
         url = llm_url or defaults["url"]
         self.llm_url = url.format(model=self.llm_model) if "{model}" in url else url
     
@@ -335,7 +339,16 @@ class Executive(threading.Thread):
         )
 
     @staticmethod
-    def _to_gemini_payload(payload: dict) -> dict:
+    def _gemini_no_thinking_config(model_name: Optional[str]) -> dict:
+        """Build a Gemini thinkingConfig that disables/minimizes reasoning."""
+        model = (model_name or "").strip().lower()
+        if model.startswith(("gemini-3", "gemini-4")):
+            level = "LOW" if "pro" in model else "MINIMAL"
+            return {"thinkingLevel": level}
+        return {"thinkingBudget": 0}
+
+    @staticmethod
+    def _to_gemini_payload(payload: dict, gemini_thinking: bool = True) -> dict:
         """Convert OpenAI-style chat completion payload to Gemini generateContent JSON."""
         system_parts = []
         contents = []
@@ -403,8 +416,15 @@ class Executive(threading.Thread):
         gemini_payload = {"contents": contents}
         if system_parts:
             gemini_payload["systemInstruction"] = {"parts": system_parts}
+        generation_config = {}
         if "temperature" in payload:
-            gemini_payload["generationConfig"] = {"temperature": payload["temperature"]}
+            generation_config["temperature"] = payload["temperature"]
+        if not gemini_thinking:
+            generation_config["thinkingConfig"] = Executive._gemini_no_thinking_config(
+                payload.get("model")
+            )
+        if generation_config:
+            gemini_payload["generationConfig"] = generation_config
         if payload.get("tools"):
             gemini_payload["tools"] = [
                 {"functionDeclarations": [t["function"] for t in payload["tools"]]}
@@ -452,7 +472,11 @@ class Executive(threading.Thread):
 
     def post_chat_completion(self, payload: dict, timeout: float = 30.0) -> dict:
         use_native_gemini = self._is_native_gemini()
-        wire_payload = self._to_gemini_payload(payload) if use_native_gemini else payload
+        wire_payload = (
+            self._to_gemini_payload(payload, gemini_thinking=self.gemini_thinking)
+            if use_native_gemini
+            else payload
+        )
         body = json.dumps(wire_payload).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if self.llm_api_key:
