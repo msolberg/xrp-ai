@@ -275,7 +275,7 @@ class Executive(threading.Thread):
         busy_queue = []
         obstacle = None
         detection = None
-        text = ""
+        texts = []
         
         while True:
             try:
@@ -295,11 +295,13 @@ class Executive(threading.Thread):
                 detection = e
             if e.event_type == "VOICE_COMMAND":
                 # Concatenate all the voice commands together
-                text = text + ";" + e.payload['text']
+                cmd = (e.payload.get("text") or "").strip()
+                if cmd:
+                    texts.append(cmd)
 
         # OK. If we have text, let's emit one new voice command
-        if text:
-            new_e = RotobotEvent("VOICE_COMMAND", {"text": text})
+        if texts:
+            new_e = RotobotEvent("VOICE_COMMAND", {"text": "; ".join(texts)})
             logger.info(f"Sending up dampened voice event {new_e}")
             self.event_queue.put(new_e)
         elif obstacle:
