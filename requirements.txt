@@ -1,4 +1,4 @@
-xrp-usb-controller >= 0.3.0
+xrp-usb-controller >= 0.4.0
 sounddevice
 soundfile
 vosk

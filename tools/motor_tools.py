@@ -156,7 +156,7 @@ def get_robot_state(ctx: ToolContext) -> Dict[str, Any]:
     nav_state = ctx.nav.get_snapshot()
 
     now = time.time()
-    return {
+    state: Dict[str, Any] = {
         "behavior": behavior,
         "orientation": {
             "heading_deg": round(orientation.heading, 2),
@@ -210,6 +210,9 @@ def get_robot_state(ctx: ToolContext) -> Dict[str, Any]:
             "target_angular_velocity_deg_s": round(float(nav_state["target_angular_velocity"]), 2),
         },
     }
+    if ctx.lights is not None:
+        state["lights"] = ctx.lights.get_snapshot()
+    return state
 
 
 DRIVE_TOOL = Tool(

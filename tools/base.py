@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional
 
+from nodes.light_controller_node import LightController
 from nodes.navigator_node import Navigator
 from state.worldstate import WorldState
 
@@ -11,6 +12,7 @@ class ToolContext:
 
     worldstate: WorldState
     nav: Optional[Navigator] = None
+    lights: Optional[LightController] = None
 
 @dataclass(frozen=True)
 class Tool:

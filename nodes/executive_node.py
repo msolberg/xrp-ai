@@ -62,6 +62,7 @@ class Executive(threading.Thread):
         llm_model: Optional[str] = None,
         gemini_api_key: Optional[str] = None,
         llm_api_key: Optional[str] = None,
+        lights=None,
     ):
         super().__init__(daemon=True)
         self.event_queue = event_queue
@@ -73,6 +74,7 @@ class Executive(threading.Thread):
         self.context = []
         self.worldstate = worldstate
         self.nav = nav
+        self.lights = lights
         self.rec_dir = "DCIM"
         self.speaking = False
         self.running = True
@@ -238,6 +240,20 @@ class Executive(threading.Thread):
                 self.play_wav('sounds/coin.wav')
             elif 'stop driving' in event.payload['text']:
                 self.worldstate.update_behavior("IDLE")
+                self.play_wav('sounds/coin.wav')
+            elif (
+                self.lights is not None
+                and event.payload['text'].strip().lower()
+                in ("lights on", "turn on the lights", "turn the lights on")
+            ):
+                self.lights.turn_on()
+                self.play_wav('sounds/coin.wav')
+            elif (
+                self.lights is not None
+                and event.payload['text'].strip().lower()
+                in ("lights off", "turn off the lights", "turn the lights off")
+            ):
+                self.lights.turn_off()
                 self.play_wav('sounds/coin.wav')
             elif 'clear context' in event.payload['text']:
                 self.clear_context()
@@ -505,7 +521,7 @@ class Executive(threading.Thread):
         self.context.append(assistant_msg)
 
         # Execute requested tools and append role="tool" responses
-        ctx = ToolContext(worldstate=self.worldstate, nav=self.nav)
+        ctx = ToolContext(worldstate=self.worldstate, nav=self.nav, lights=self.lights)
         for idx, tc in enumerate(tool_calls):
             fn = tc["function"]
             tool_name = fn["name"]

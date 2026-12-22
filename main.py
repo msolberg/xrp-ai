@@ -26,6 +26,7 @@ from state.eventloop import EventLoop, RotobotEvent
 from nodes.audio_listener_node import AudioListener
 from nodes.computer_vision_node import CameraWatcher
 from nodes.executive_node import Executive
+from nodes.light_controller_node import LightController
 from nodes.navigator_node import Navigator
 
 RUNNING = True
@@ -243,7 +244,15 @@ def twist(bot, linear_cm_s: float, angular_deg_s: float):
     right_speed = round(linear_cm_s + turn_cm_s, 3)
     bot.drive_speed(left_speed, right_speed)
 
-def motor_control_loop(bot, worldstate, nav, bme, eventloop=None):
+def apply_lights(bot, light_efforts):
+    """Apply ``(motor_id, effort)`` light updates to XRP auxiliary motor ports."""
+    for motor_id, effort in light_efforts:
+        if effort <= 0.0:
+            bot.stop_motor(motor_id)
+        else:
+            bot.set_motor_effort(motor_id, effort)
+
+def motor_control_loop(bot, worldstate, nav, bme, eventloop=None, lights=None):
     """ Motor Control Loop. """
     ws = worldstate
     nav = nav
@@ -290,6 +299,8 @@ def motor_control_loop(bot, worldstate, nav, bme, eventloop=None):
                 linear_cm_s = 0.0
 
         twist(bot, linear_cm_s, angular_deg_s)
+        if lights is not None:
+            apply_lights(bot, lights.step())
         STOP_EVENT.wait(0.02)
     return
 
@@ -368,6 +379,9 @@ def main():
 
     # Initialize the Navigator
     nav = Navigator(worldstate=worldstate)
+
+    # Initialize the Light Controller (Motor 3)
+    lights = LightController()
     
     # Make sure we're not driving anywhere
     nav.set_target_angular_velocity(0)
@@ -392,6 +406,7 @@ def main():
         llm_model=args.llm_model,
         gemini_api_key=args.gemini_api_key,
         llm_api_key=args.llm_api_key,
+        lights=lights,
     )
 
     try:
@@ -404,11 +419,15 @@ def main():
         
         with XRPController(port=args.port) as bot:
             try:
-                motor_control_loop(bot, worldstate, nav, bme, eventloop=eventloop)
+                motor_control_loop(bot, worldstate, nav, bme, eventloop=eventloop, lights=lights)
             except KeyboardInterrupt:
                 logger.info("Interrupted by user.")
             finally:
                 logger.info("\nShutting down: stopping motors and turning off LED...")
+                try:
+                    apply_lights(bot, lights.turn_off_all())
+                except Exception as e:
+                    logger.warning(f"Warning during light stop: {e}")
                 try:
                     bot.drive_stop()
                     bot.led_off()
