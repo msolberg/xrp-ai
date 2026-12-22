@@ -279,7 +279,7 @@ def motor_control_loop(bot, worldstate, nav, bme, eventloop=None):
             linear_cm_s = nav.target_linear_velocity
             angular_deg_s = nav.target_angular_velocity
         elif ws.behavior == "TURNING":
-            linear_cm_s, angular_deg_s = turn(ws, nav, eventloop)
+            linear_cm_s, angular_deg_s = nav.compute_velocity()
         else:
             linear_cm_s, angular_deg_s = 0.0, 0.0
 
@@ -292,48 +292,6 @@ def motor_control_loop(bot, worldstate, nav, bme, eventloop=None):
         twist(bot, linear_cm_s, angular_deg_s)
         STOP_EVENT.wait(0.02)
     return
-
-def turn(worldstate, nav, eventloop=None):
-    """Turn to the target heading and then go IDLE."""
-    ws = worldstate
-    nav = nav
-    behavior, perception, odometry, diagnostics, orientation = ws.get_snapshot()
-    # TODO - should have a timeout in case we never make the turn
-    if behavior != "TURNING":
-        return 0.0, 0.0
-
-    # See if we're at the target heading (shortest signed angular difference in [-180, 180))
-    signed_error = (nav.target_heading - orientation.heading + 180.0) % 360.0 - 180.0
-    error_x = abs(signed_error)
-    if error_x < nav.target_heading_tol:
-        # We're here! Go IDLE
-        ws.update_behavior('IDLE')
-        if eventloop is not None:
-            eventloop.put(
-                RotobotEvent(
-                    "DRIVING_STOPPED",
-                    {
-                        "reason": "arrived",
-                        "behavior": ws.behavior,
-                        "heading_deg": round(orientation.heading, 2),
-                    },
-                )
-            )
-        return 0.0, 0.0
-
-    angular_velocity = 0.0
-    # Angular velocity should have already been set by the executive.
-    # If it wasn't, just use the default
-    if nav.target_angular_velocity == 0.0:
-        angular_velocity = TURN_SPEED_DEG_S if signed_error >= 0.0 else -TURN_SPEED_DEG_S
-    else:
-        angular_velocity = nav.target_angular_velocity
-
-    if error_x < 45:
-        # Slow down as we get near.
-        angular_velocity *= error_x / 45
-
-    return 0.0, angular_velocity
 
 def track_person(worldstate):
     """Return target (linear_cm_s, angular_deg_s) to pivot toward a person."""
@@ -402,17 +360,19 @@ def main():
 
     # Initialize the World State
     worldstate = WorldState()
-    nav = Navigator()
-    
-    # Make sure we're not driving anywhere
-    nav.set_target_angular_velocity(0)
-    nav.set_target_linear_velocity(0)
     
     # Start the Event Loop
     eventloop = EventLoop()
     start_event = RotobotEvent("PROGRAM_START")
     eventloop.put(start_event)
 
+    # Initialize the Navigator
+    nav = Navigator(worldstate=worldstate)
+    
+    # Make sure we're not driving anywhere
+    nav.set_target_angular_velocity(0)
+    nav.set_target_linear_velocity(0)
+    
     # Initialize the Audio Listener Thread
     audiolistener = AudioListener(eventloop, args.microphone)
 
@@ -458,6 +418,7 @@ def main():
         logger.error(f"Unable to communicate with robot on port {args.port}: {se}")
     finally:
         logger.info("Stopping nodes")
+        nav.set_tree(None)
         workers = [w for w in (audiolistener, camerawatcher, executive) if w is not None]
         for worker in workers:
             worker.stop()

@@ -8,3 +8,4 @@ opencv-python
 ultralytics
 smbus2
 bme680
+py_trees

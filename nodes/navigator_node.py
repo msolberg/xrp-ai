@@ -1,14 +1,18 @@
-import time
-import threading
 import logging
-from dataclasses import dataclass, field
+import threading
+from typing import Dict, Optional, Tuple
+
+import py_trees
+
+from behaviors import *
 
 logger = logging.getLogger(__name__)
 
 class Navigator():
-    def __init__(self):
+    def __init__(self, worldstate=None):
         logger.info("Initializing Navigator.")
         self._lock = threading.Lock()
+        self.active_tree = None
         self.blocked_by_obstacle = False
         self.target_heading = 0.0
         self.target_heading_tol = 5
@@ -16,13 +20,14 @@ class Navigator():
         self.target_angular_velocity_tol = 0
         self.target_linear_velocity = 0.0
         self.target_linear_velocity_tol = 0
-
+        self.worldstate = worldstate
+    
     def set_target_heading(self, heading):
         normalized = float(heading) % 360.0
         with self._lock:
             logger.debug(f"Setting target heading {heading}")
             self.target_heading = normalized
-
+    
     def set_target_angular_velocity(self, velocity):
         with self._lock:
             logger.debug(f"Setting target angular velocity {velocity}")
@@ -32,7 +37,7 @@ class Navigator():
         with self._lock:
             logger.debug(f"Setting target linear velocity {velocity}")
             self.target_linear_velocity = velocity
-
+    
     def get_snapshot(self):
         """Return a thread-safe copy of current navigation targets."""
         with self._lock:
@@ -46,8 +51,54 @@ class Navigator():
     def get_blocked_by_obstacle(self):
         with self._lock:
             return self.blocked_by_obstacle
-
+    
     def set_blocked_by_obstacle(self, blocked):
         with self._lock:
             self.blocked_by_obstacle = blocked
     
+    def create_tree(self, behavior="IDLE"):
+        """Given a current world state, grow a tree."""
+        with self._lock:
+            if behavior == "TURNING":
+                self.worldstate.update_behavior("TURNING")
+                turn_to_heading = TurnToHeading("TurnToHeading", self.worldstate, self.target_heading, self.target_heading_tol)
+                timer = py_trees.decorators.Timeout(name="TurnTimer", child=turn_to_heading, duration=5.0)
+                turn_or_timeout = py_trees.decorators.FailureIsSuccess(name="TurnOrTimeout", child=timer)
+                set_idle = SetBehavior("SetIdle", self.worldstate, "IDLE")
+                turn_seq = py_trees.composites.Sequence("TurnSequence", memory=True)
+                turn_seq.add_children([turn_or_timeout, set_idle])
+                root = py_trees.decorators.OneShot(
+                    name="TurnOnce",
+                    child=turn_seq,
+                    policy=py_trees.common.OneShotPolicy.ON_COMPLETION,
+                )
+                behaviour_tree = py_trees.trees.BehaviourTree(root=root)
+            elif behavior == "IDLE":
+                self.worldstate.update_behavior("IDLE")
+                root = py_trees.composites.Selector("Idle", memory=False)
+                stop = Stop("Stop")
+                root.add_children([stop])
+                behaviour_tree = py_trees.trees.BehaviourTree(root=root)
+            return behaviour_tree
+    
+    def set_tree(self, tree):
+        """ Set the current behavior tree """
+        with self._lock:
+            if self.active_tree:
+                # We already have a tree. If this tree is running, terminate it
+                root_status = self.active_tree.root.status
+                if root_status == py_trees.common.Status.RUNNING:
+                    self.active_tree.root.stop(py_trees.common.Status.INVALID)
+            self.active_tree = tree
+            return True
+    
+    def compute_velocity(self):
+        """ Tick the current behavior tree """
+        linear_cm_s = 0.0
+        angular_deg_s = 0.0
+        with self._lock:
+            if self.active_tree:
+                self.active_tree.tick()
+                # Get the velocity information from the tree
+                (linear_cm_s, angular_deg_s) = self.active_tree.root.command_velocity
+        return (linear_cm_s, angular_deg_s)

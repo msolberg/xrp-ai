@@ -5,7 +5,6 @@ from tools.base import Tool, ToolContext
 
 MAX_LINEAR_VELOCITY_CM_S = 50.0
 MAX_ANGULAR_VELOCITY_DEG_S = 180.0
-DEFAULT_TURN_SPEED_DEG_S = 90.0
 STOP_DISTANCE_CM = 40.0
 ALLOWED_AUTONOMOUS_BEHAVIORS = ("IDLE", "TRACKING", "FOLLOWING")
 
@@ -30,19 +29,12 @@ def _start_turn(
     ctx: ToolContext,
     target_heading: float,
     signed_delta: float,
-    speed_deg_s: float,
 ) -> Dict[str, Any]:
     """Configure Navigator and WorldState for an in-place turn to target_heading."""
-    speed = min(MAX_ANGULAR_VELOCITY_DEG_S, abs(float(speed_deg_s)))
-    if speed == 0.0:
-        speed = DEFAULT_TURN_SPEED_DEG_S
-
     tol = float(ctx.nav.target_heading_tol)
     ctx.nav.set_target_heading(target_heading)
-    ctx.nav.set_target_linear_velocity(0.0)
 
     if abs(signed_delta) < tol:
-        ctx.nav.set_target_angular_velocity(0.0)
         ctx.worldstate.update_behavior("IDLE")
         return {
             "status": "already_at_target",
@@ -51,15 +43,13 @@ def _start_turn(
             "delta_deg": round(signed_delta, 2),
         }
 
-    angular_velocity = speed if signed_delta >= 0.0 else -speed
-    ctx.nav.set_target_angular_velocity(angular_velocity)
-    ctx.worldstate.update_behavior("TURNING")
+    tree = ctx.nav.create_tree("TURNING")
+    ctx.nav.set_tree(tree)
     return {
         "status": "turning",
         "behavior": "TURNING",
         "target_heading_deg": round(ctx.nav.target_heading, 2),
         "delta_deg": round(signed_delta, 2),
-        "angular_velocity_deg_s": round(angular_velocity, 2),
     }
 
 
@@ -105,7 +95,6 @@ def drive(
 def turn(
     ctx: ToolContext,
     angle_deg: float,
-    speed_deg_s: float = DEFAULT_TURN_SPEED_DEG_S,
 ) -> Dict[str, Any]:
     """Turn the robot in place by a relative angle in degrees (+ left, - right)."""
     _require_context(ctx)
@@ -116,20 +105,19 @@ def turn(
         delta = _shortest_angle_diff(delta, 0.0)
 
     target_heading = (orientation.heading + delta) % 360.0
-    return _start_turn(ctx, target_heading, delta, speed_deg_s)
+    return _start_turn(ctx, target_heading, delta)
 
 
 def set_heading(
     ctx: ToolContext,
     heading_deg: float,
-    speed_deg_s: float = DEFAULT_TURN_SPEED_DEG_S,
 ) -> Dict[str, Any]:
     """Turn the robot in place to an absolute IMU heading in [0, 360) degrees."""
     _require_context(ctx)
     _, _, _, _, orientation = ctx.worldstate.get_snapshot()
     target_heading = float(heading_deg) % 360.0
     signed_delta = _shortest_angle_diff(target_heading, orientation.heading)
-    return _start_turn(ctx, target_heading, signed_delta, speed_deg_s)
+    return _start_turn(ctx, target_heading, signed_delta)
 
 
 def stop(ctx: ToolContext) -> Dict[str, Any]:
@@ -271,10 +259,6 @@ TURN_TOOL = Tool(
                     "type": "number",
                     "description": "Relative angle to turn in degrees ([-180, 180]; positive is left/CCW, negative is right/CW).",
                 },
-                "speed_deg_s": {
-                    "type": "number",
-                    "description": "Optional turn speed magnitude in deg/s (default 90, max 180).",
-                },
             },
             "required": ["angle_deg"],
         },
@@ -297,10 +281,6 @@ SET_HEADING_TOOL = Tool(
                 "heading_deg": {
                     "type": "number",
                     "description": "Target absolute heading in degrees [0, 360).",
-                },
-                "speed_deg_s": {
-                    "type": "number",
-                    "description": "Optional turn speed magnitude in deg/s (default 90, max 180).",
                 },
             },
             "required": ["heading_deg"],
