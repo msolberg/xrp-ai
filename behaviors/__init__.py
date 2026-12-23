@@ -1,9 +1,11 @@
-from .driving import TurnToHeading, Stop
+from .driving import TurnToHeading, Stop, Drive, HandleObstacle
 from .navigating import CheckHeading, SetBehavior
 
 __all__ = [
     "CheckHeading",
-    "TurnToHeading",
+    "Drive",
+    "HandleObstacle",
     "SetBehavior",
     "Stop",
+    "TurnToHeading",
 ]

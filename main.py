@@ -291,8 +291,7 @@ def motor_control_loop(bot, worldstate, nav, bme, eventloop=None, lights=None):
         elif ws.behavior == "FOLLOWING":
             linear_cm_s, angular_deg_s = follow_person(ws)
         elif ws.behavior == "DRIVING":
-            linear_cm_s = nav.target_linear_velocity
-            angular_deg_s = nav.target_angular_velocity
+            linear_cm_s, angular_deg_s = nav.compute_velocity()
         elif ws.behavior == "TURNING":
             linear_cm_s, angular_deg_s = nav.compute_velocity()
         else:

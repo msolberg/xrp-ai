@@ -193,7 +193,7 @@ class Executive(threading.Thread):
             self.worldstate.update_behavior("TRACKING")
             self.play_wav('sounds/coin.wav')
         if event.event_type == "OBSTACLE_DETECTED":
-            resp = self.send_to_llm(f"Obstacle detected at {event.payload['distance_cm']}")
+            logger.info(f"Obstacle detected at {event.payload['distance_cm']}")
         if event.event_type == "OBJECT_APPEARED":
             resp = self.send_to_llm(f"{event.payload['label']} appeared at {event.payload['first_seen']}")
         if event.event_type == "VOICE_COMMAND":
@@ -218,17 +218,10 @@ class Executive(threading.Thread):
                 self.play_wav('sounds/coin.wav')
             elif 'drive forward' in event.payload['text'] or 'dr forward' in event.payload['text']:
                 _, _, _, _, orientation = self.worldstate.get_snapshot()
-                self.nav.set_target_heading(orientation.heading)
-                self.nav.set_target_angular_velocity(0.0)
+                self.nav.set_target_distance_cm(None)
                 self.nav.set_target_linear_velocity(30.0)
-                self.worldstate.update_behavior("DRIVING")
-                self.play_wav('sounds/coin.wav')
-            elif 'drive backward' in event.payload['text'] or 'dr backward' in event.payload['text']:
-                _, _, _, _, orientation = self.worldstate.get_snapshot()
-                self.nav.set_target_heading(orientation.heading)
-                self.nav.set_target_angular_velocity(0.0)
-                self.nav.set_target_linear_velocity(-30.0)
-                self.worldstate.update_behavior("DRIVING")
+                tree = self.nav.create_tree("DRIVING")
+                self.nav.set_tree(tree)
                 self.play_wav('sounds/coin.wav')
             elif 'turn left' in event.payload['text']:
                 _, _, _, _, orientation = self.worldstate.get_snapshot()

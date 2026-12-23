@@ -18,6 +18,7 @@ class Navigator():
         self.target_heading_tol = 5
         self.target_angular_velocity = 0.0
         self.target_angular_velocity_tol = 0
+        self.target_distance_cm = None
         self.target_linear_velocity = 0.0
         self.target_linear_velocity_tol = 0
         self.worldstate = worldstate
@@ -32,6 +33,11 @@ class Navigator():
         with self._lock:
             logger.debug(f"Setting target angular velocity {velocity}")
             self.target_angular_velocity = velocity
+    
+    def set_target_distance_cm(self, distance):
+        with self._lock:
+            logger.debug(f"Setting target distance {distance}")
+            self.target_distance_cm = distance
     
     def set_target_linear_velocity(self, velocity):
         with self._lock:
@@ -59,7 +65,25 @@ class Navigator():
     def create_tree(self, behavior="IDLE"):
         """Given a current world state, grow a tree."""
         with self._lock:
-            if behavior == "TURNING":
+            if behavior == "DRIVING":
+                self.worldstate.update_behavior("DRIVING")
+                if self.target_distance_cm:
+                    handle_obstacle = HandleObstacle("HandleObstacle", self.worldstate, avoid=False)
+                    drive = Drive("Drive", self.worldstate, distance=self.target_distance_cm, velocity=self.target_linear_velocity)
+                    drive_seq = py_trees.composites.Sequence("DriveSequence", memory=False)
+                    drive_seq.add_children([handle_obstacle, drive])
+                    root = py_trees.decorators.OneShot(
+                        name="DriveOnce",
+                        child=drive_seq,
+                        policy=py_trees.common.OneShotPolicy.ON_COMPLETION,
+                    )
+                else:
+                    handle_obstacle = HandleObstacle("HandleObstacle", self.worldstate)
+                    drive = Drive("Drive", self.worldstate, velocity=self.target_linear_velocity)
+                    root = py_trees.composites.Sequence("DriveSequence", memory=False)
+                    root.add_children([handle_obstacle, drive])
+                behaviour_tree = py_trees.trees.BehaviourTree(root=root)
+            elif behavior == "TURNING":
                 self.worldstate.update_behavior("TURNING")
                 turn_to_heading = TurnToHeading("TurnToHeading", self.worldstate, self.target_heading, self.target_heading_tol)
                 timer = py_trees.decorators.Timeout(name="TurnTimer", child=turn_to_heading, duration=5.0)
@@ -96,9 +120,32 @@ class Navigator():
         """ Tick the current behavior tree """
         linear_cm_s = 0.0
         angular_deg_s = 0.0
+        
         with self._lock:
-            if self.active_tree:
-                self.active_tree.tick()
-                # Get the velocity information from the tree
-                (linear_cm_s, angular_deg_s) = self.active_tree.root.command_velocity
+            if not self.active_tree:
+                return (0.0, 0.0)
+            
+            self.active_tree.tick()
+            
+            status = self.active_tree.root.status
+            if status != py_trees.common.Status.RUNNING:
+                tip = self.active_tree.tip()
+                tip_name = tip.name if tip else None
+                reason = tip.feedback_message if tip else ""
+                if status == py_trees.common.Status.FAILURE:
+                    logger.warning("Navigation failed at %s: %s", tip_name, reason)
+                else:
+                    logger.info("Navigation completed at %s: %s", tip_name, reason)
+                # Clear targets and return to IDLE without calling set_tree/create_tree
+                # (self._lock is a non-reentrant threading.Lock).
+                self.active_tree = None
+                self.target_linear_velocity = 0.0
+                self.target_angular_velocity = 0.0
+                self.target_distance_cm = None
+                if self.worldstate is not None:
+                    self.worldstate.update_behavior("IDLE")
+                return (0.0, 0.0)
+            
+            # We're running. Get the velocity information from the tree
+            (linear_cm_s, angular_deg_s) = self.active_tree.root.command_velocity
         return (linear_cm_s, angular_deg_s)

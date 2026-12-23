@@ -55,40 +55,25 @@ def _start_turn(
 
 def drive(
     ctx: ToolContext,
-    linear_velocity: float,
-    angular_velocity: float = 0.0,
+    distance: float = None,
 ) -> Dict[str, Any]:
-    """Drive the robot at a target linear (cm/s) and optional angular (deg/s) velocity."""
+    """Drive the robot forward continuously or for an optional distance (cm)."""
     _require_context(ctx)
-    lin = _clamp(linear_velocity, MAX_LINEAR_VELOCITY_CM_S)
-    ang = _clamp(angular_velocity, MAX_ANGULAR_VELOCITY_DEG_S)
-
-    if lin == 0.0 and ang == 0.0:
+    if distance is not None and float(distance) <= 0.0:
         return stop(ctx)
 
-    _, perception, _, _, orientation = ctx.worldstate.get_snapshot()
+    _, _, _, _, orientation = ctx.worldstate.get_snapshot()
     ctx.nav.set_target_heading(orientation.heading)
-    ctx.nav.set_target_linear_velocity(lin)
-    ctx.nav.set_target_angular_velocity(ang)
-    ctx.worldstate.update_behavior("DRIVING")
+    ctx.nav.set_target_linear_velocity(30.0)
+    ctx.nav.set_target_distance_cm(distance)
+    tree = ctx.nav.create_tree("DRIVING")
+    ctx.nav.set_tree(tree)
 
     result: Dict[str, Any] = {
         "status": "driving",
         "behavior": "DRIVING",
-        "linear_velocity_cm_s": round(lin, 2),
-        "angular_velocity_deg_s": round(ang, 2),
-        "target_heading_deg": round(ctx.nav.target_heading, 2),
+        "distance_cm": round(distance, 2) if distance is not None else None,
     }
-    if (
-        lin > 0.0
-        and perception.rangefinder_timestamp > 0.0
-        and perception.obstacle_distance_cm is not None
-        and 0.0 < perception.obstacle_distance_cm <= STOP_DISTANCE_CM
-    ):
-        result["obstacle_warning"] = (
-            f"Obstacle detected at {round(perception.obstacle_distance_cm, 1)} cm; "
-            f"forward motion is blocked within {int(STOP_DISTANCE_CM)} cm."
-        )
     return result
 
 
@@ -226,24 +211,16 @@ DRIVE_TOOL = Tool(
     schema={
         "name": "drive",
         "description": (
-            "Drive the robot continuously at a target linear velocity (cm/s) and optional "
-            "angular velocity (deg/s). Positive linear_velocity moves forward, negative moves "
-            "backward (typical cruising speed is 30 cm/s, max 50 cm/s). Positive angular_velocity "
-            "curves left (counter-clockwise), negative curves right (clockwise)."
+            "Drive the robot continuously or drive the robot a certain distance. Optional distance parameter is in centimeters."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "linear_velocity": {
+                "distance": {
                     "type": "number",
-                    "description": "Forward/backward speed in cm/s ([-50, 50]; positive is forward, negative is backward).",
-                },
-                "angular_velocity": {
-                    "type": "number",
-                    "description": "Optional rotational turn rate in deg/s while driving ([-180, 180]; positive turns left, negative turns right, default 0).",
+                    "description": "Optional distance to drive (cm). If not set, the robot will drive continuously.",
                 },
             },
-            "required": ["linear_velocity"],
         },
     },
 )
