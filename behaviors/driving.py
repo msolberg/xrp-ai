@@ -23,6 +23,11 @@ class Drive(py_trees.behaviour.Behaviour):
             self.target_distance = self.start_distance + distance
         else:
             self.target_distance = None
+        self.velocity_history = deque(maxlen=30)
+        self.distance_history = deque(maxlen=30)
+        self.min_stall_samples = 5
+        self.min_stall_window_s = 0.5
+        self.min_progress_cm = 2.0
         self.tolerance = tolerance
         self.velocity = velocity
 
@@ -31,9 +36,8 @@ class Drive(py_trees.behaviour.Behaviour):
 
     def initialise(self) -> None:
         self.logger.debug(f"  {self.name} [Foo::initialise()]")
-        # TODO: Let's add a check to make sure we're making progress.
-        #       Record the last fifteen distances and ensure that they're
-        #       trending in the right direction.
+        self.distance_history.clear()
+        self.velocity_history.clear()
 
     def update(self) -> py_trees.common.Status:
         self.logger.debug(f"  {self.name} [Foo::update()]")
@@ -41,6 +45,22 @@ class Drive(py_trees.behaviour.Behaviour):
         linear_velocity = 0.0
         _, _, odometry, _, _ = self.worldstate.get_snapshot()
         total_distance_cm = odometry.total_distance_cm
+
+        near_target = (
+            self.target_distance is not None
+            and abs(self.target_distance - total_distance_cm) < 2.0
+        )
+        # Check for stall once we have enough real-time odometry samples over >= 0.5s.
+        if (
+            not near_target
+            and len(self.distance_history) >= self.min_stall_samples
+            and (self.distance_history[-1][0] - self.distance_history[0][0]) >= self.min_stall_window_s
+            and (sum(self.velocity_history) / len(self.velocity_history)) > 10.0
+        ):
+            if (self.distance_history[-1][1] - self.distance_history[0][1]) < self.min_progress_cm:
+                self.feedback_message = "Stalled out."
+                root.command_velocity = (0.0, 0.0)
+                return py_trees.common.Status.FAILURE
         
         if self.target_distance is not None:
             # We're only traveling so far.
@@ -66,6 +86,9 @@ class Drive(py_trees.behaviour.Behaviour):
             self.feedback_message = f"Driving."
         
         root.command_velocity = (linear_velocity, 0.0)
+        if odometry.last_update > 0.0:
+            self.velocity_history.append(linear_velocity)
+            self.distance_history.append((odometry.last_update, total_distance_cm))
         return py_trees.common.Status.RUNNING
     
     def terminate(self, new_status: py_trees.common.Status) -> None:
